@@ -31,7 +31,7 @@ export default function CustomerLayout() {
         </nav>
       </header>
 
-      {!connected && <div className="c-offline">연결이 잠시 끊겼어요. 다시 연결하는 중…</div>}
+      {!connected && <div className="c-offline">인터넷 연결이 불안정해요. 메뉴 정보가 최신이 아닐 수 있어요.</div>}
 
       <main className="c-main">
         <Outlet context={storeData} />

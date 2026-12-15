@@ -44,6 +44,11 @@ export function setupRealtime(httpServer) {
   return io;
 }
 
+// 지금 연결돼 있는 실시간 연결 수 (운영자 + 주문 기다리는 손님)
+export function connectionCount() {
+  return io ? io.engine.clientsCount : 0;
+}
+
 export function broadcastMenus(menus) {
   io?.emit('menus:updated', menus);
 }

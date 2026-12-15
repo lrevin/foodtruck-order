@@ -11,10 +11,10 @@ export let pool = null;
 // 처음 설치할 때 들어가는 기본 메뉴 4종 (운영자 화면에서 이름/가격 수정 가능)
 const DEFAULT_MENUS = [
 //  imageUrl : client/public/menu 폴더 안의 사진 (정사각형 480x480)
-  { name: '치즈 핫도그', price: 4500, description: '쭉 늘어나는 모짜렐라 치즈 듬뿍', emoji: '🌭', imageUrl: '/menu/hotdog.jpg' },
-  { name: '회오리 감자', price: 4000, description: '바삭한 통감자에 시즈닝 솔솔', emoji: '🥔', imageUrl: '/menu/potato.jpg' },
+  { name: '치즈 핫도그', price: 4500, description: '사장님이 미쳤어요\ 치즈가 이만큼이나!', emoji: '🌭', imageUrl: '/menu/hotdog.jpg' },
+  { name: '회오리 감자', price: 4000, description: '강원도 햇감자에 치즈 시즈닝은 사기다..', emoji: '🥔', imageUrl: '/menu/potato.jpg' },
   { name: '닭꼬치', price: 5000, description: '숯불향 가득 달콤 짭짤 양념', emoji: '🍢', imageUrl: '/menu/skewer.jpg' },
-  { name: '레몬에이드', price: 3500, description: '생레몬으로 만든 상큼한 음료', emoji: '🍋', imageUrl: '/menu/lemonade.jpg' },
+  { name: '레몬에이드', price: 3500, description: '사장님의 수제 레몬에이드', emoji: '🍋', imageUrl: '/menu/lemonade.jpg' },
 ];
 
 function connectionConfig() {

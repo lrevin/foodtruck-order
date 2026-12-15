@@ -33,6 +33,42 @@ export function orderCode(channel, orderNo) {
 
 const toNumber = (v) => Number(v ?? 0);
 
+// ---------- 메모리 캐시 ----------
+// 메뉴와 가게 정보(영업 여부)는 거의 안 바뀌는데 손님 화면은 자주 불러옴
+// → DB를 매번 읽지 않고 서버 메모리에 둔 값을 바로 돌려줌.
+//   값이 바뀌는 곳(품절·메뉴 수정, 영업 시작·종료)에서 invalidate() 로 바로 비움.
+//   혹시 DB를 직접 고친 경우를 대비해 30초가 지나면 자동으로 다시 읽음.
+//   동시에 1만 명이 요청해도 DB 조회는 딱 한 번만 일어남 (조회 중인 Promise 공유)
+const CACHE_TTL_MS = 30_000;
+const cache = new Map(); // key → { value, expiresAt }
+const pendingLoads = new Map(); // key → { promise, version }
+const versions = new Map(); // key → 값이 바뀐 횟수
+
+async function cached(key, loader) {
+  const entry = cache.get(key);
+  if (entry && entry.expiresAt > Date.now()) return entry.value;
+
+  const version = versions.get(key) || 0;
+  const pending = pendingLoads.get(key);
+  if (pending && pending.version === version) return pending.promise;
+
+  const promise = loader().finally(() => {
+    if (pendingLoads.get(key)?.promise === promise) pendingLoads.delete(key);
+  });
+  pendingLoads.set(key, { promise, version });
+  const value = await promise;
+  // 읽는 도중에 값이 바뀌었으면(invalidate) 이 결과는 오래된 값이라 저장하지 않음
+  if ((versions.get(key) || 0) === version) {
+    cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+  }
+  return value;
+}
+
+function invalidate(key) {
+  versions.set(key, (versions.get(key) || 0) + 1);
+  cache.delete(key);
+}
+
 // ---------- 영업일 ----------
 function mapDay(row) {
   if (!row) return null;
@@ -65,13 +101,15 @@ export async function listDays() {
   return rows.map(mapDay);
 }
 
-export async function getStoreInfo() {
-  const openDay = await getOpenDay();
-  return {
-    name: process.env.STORE_NAME || '푸드트럭',
-    isOpen: Boolean(openDay),
-    businessDay: openDay,
-  };
+export function getStoreInfo() {
+  return cached('store', async () => {
+    const openDay = await getOpenDay();
+    return {
+      name: process.env.STORE_NAME || '푸드트럭',
+      isOpen: Boolean(openDay),
+      businessDay: openDay ? { id: openDay.id, openedAt: openDay.openedAt } : null,
+    };
+  });
 }
 
 export async function openDay() {
@@ -80,6 +118,8 @@ export async function openDay() {
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') throw new HttpError(409, '이미 영업 중이에요.');
     throw err;
+  } finally {
+    invalidate('store');
   }
   return getOpenDay();
 }
@@ -91,6 +131,7 @@ export async function closeDay() {
     'UPDATE business_days SET is_open = NULL, closed_at = ? WHERE id = ? AND is_open = 1',
     [new Date(), day.id]
   );
+  invalidate('store');
   return getDay(day.id);
 }
 
@@ -108,9 +149,11 @@ function mapMenu(row) {
   };
 }
 
-export async function listMenus() {
-  const [rows] = await pool.query('SELECT * FROM menus ORDER BY sort_order, id');
-  return rows.map(mapMenu);
+export function listMenus() {
+  return cached('menus', async () => {
+    const [rows] = await pool.query('SELECT * FROM menus ORDER BY sort_order, id');
+    return rows.map(mapMenu);
+  });
 }
 
 export async function updateMenu(id, patch = {}) {
@@ -152,6 +195,7 @@ export async function updateMenu(id, patch = {}) {
 
   // 품절로 바꾸는 순간, 진행 중인 주문 트랜잭션이 끝날 때까지 기다렸다가 반영됨 (동시성 안전)
   const [result] = await pool.query(`UPDATE menus SET ${sets.join(', ')} WHERE id = ?`, [...values, id]);
+  invalidate('menus');
   if (result.affectedRows === 0) throw new HttpError(404, '메뉴를 찾을 수 없어요.');
   return listMenus();
 }

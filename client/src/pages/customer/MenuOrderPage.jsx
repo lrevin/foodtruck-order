@@ -6,7 +6,7 @@ import { saveRecentOrder, won } from '../../lib/format.js';
 
 // 손님 - 메뉴 고르고 주문하기
 export default function MenuOrderPage() {
-  const { store, menus, error, reload } = useOutletContext();
+  const { store, menus, error, reload, reloadIfStale } = useOutletContext();
   const navigate = useNavigate();
   const [cart, setCart] = useState({}); // { menuId: 수량 }
   const [notice, setNotice] = useState('');
@@ -47,7 +47,22 @@ export default function MenuOrderPage() {
   const totalQty = cartLines.reduce((s, l) => s + l.quantity, 0);
   const totalAmount = cartLines.reduce((s, l) => s + l.subtotal, 0);
 
+  // 장바구니에 담긴 게 있을 때만, 화면이 켜져 있을 때 30초마다 품절·영업 상태 확인
+  useEffect(() => {
+    if (totalQty === 0) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') reloadIfStale(25000);
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [totalQty > 0, reloadIfStale]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openSheet = async () => {
+    await reload(); // 주문 확인 직전에 최신 품절 상태로 맞추기
+    setSheetOpen(true);
+  };
+
   const changeQty = (menuId, diff) => {
+    if (diff > 0) reloadIfStale(10000); // 담을 때 오래된 정보면 최신으로
     setCart((prev) => {
       const q = Math.min(20, Math.max(0, (prev[menuId] || 0) + diff));
       const next = { ...prev };
@@ -144,13 +159,13 @@ export default function MenuOrderPage() {
             <span>{totalQty}개 담음</span>
             <strong>{won(totalAmount)}</strong>
           </div>
-          <button className="btn btn-accent btn-lg" disabled={!isOpen} onClick={() => setSheetOpen(true)}>
+          <button className="btn btn-accent btn-lg" disabled={!isOpen} onClick={openSheet}>
             주문하기
           </button>
         </div>
       )}
 
-      {sheetOpen && (
+      {sheetOpen && cartLines.length > 0 && (
         <div className="sheet-backdrop" onClick={() => !submitting && setSheetOpen(false)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
             <div className="sheet-handle" />

@@ -8,6 +8,7 @@ import { checkPassword, requireAdmin, signAdminToken } from './auth.js';
 import { HttpError } from './errors.js';
 import {
   broadcastMenus,
+  connectionCount,
   broadcastStore,
   notifyOrderCreated,
   notifyOrderUpdated,
@@ -27,13 +28,17 @@ export function createRouter() {
   const router = express.Router();
 
   // ================= 손님용 =================
-  router.get('/health', (req, res) => res.json({ ok: true }));
+  router.get('/health', (req, res) => res.json({ ok: true, connections: connectionCount() }));
 
+  // 메뉴·가게 정보: 서버 메모리 캐시에서 바로 응답
+  //  no-cache = 브라우저가 매번 "바뀌었어?" 하고 확인 → 안 바뀌었으면 304(본문 없음)로 짧게 응답
   router.get('/store', wrap(async (req, res) => {
+    res.set('Cache-Control', 'no-cache');
     res.json(await service.getStoreInfo());
   }));
 
   router.get('/menus', wrap(async (req, res) => {
+    res.set('Cache-Control', 'no-cache');
     res.json(await service.listMenus());
   }));
 

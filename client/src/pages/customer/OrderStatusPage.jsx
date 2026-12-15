@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api.js';
-import { STATUS_LABEL, timeText, won } from '../../lib/format.js';
+import { ACTIVE_STATUSES, STATUS_LABEL, timeText, won } from '../../lib/format.js';
 import { createSocket } from '../../lib/socket.js';
 
 const STEPS = [
@@ -43,9 +43,11 @@ export default function OrderStatusPage() {
     load();
   }, [load]);
 
-  // 실시간 구독
+  // 실시간 구독: 주문이 진행 중(접수됨·조리 중·준비 완료)일 때만 연결
+  //  수령 완료·취소가 되면 자동으로 연결을 끊음 → 기다리는 손님만 서버에 연결돼 있음
+  const isActive = Boolean(order && ACTIVE_STATUSES.includes(order.status));
   useEffect(() => {
-    if (!order) return undefined;
+    if (!isActive) return undefined;
     const socket = createSocket();
     const watch = () => socket.emit('order:watch', { dayId: order.businessDayId, orderNo: order.orderNo });
     socket.on('connect', () => {
@@ -56,7 +58,16 @@ export default function OrderStatusPage() {
       if (o.businessDayId === order.businessDayId && o.orderNo === order.orderNo) setOrder(o);
     });
     return () => socket.disconnect();
-  }, [order?.businessDayId, order?.orderNo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isActive, order?.businessDayId, order?.orderNo]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 폰 화면을 껐다 켜거나 다른 앱에서 돌아오면 최신 상태 다시 불러오기
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [load]);
 
   // 준비 완료로 바뀌면 진동 + 탭 제목 변경
   useEffect(() => {
