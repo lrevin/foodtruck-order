@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS business_days (
 --   payment_method : CARD / KAKAOPAY / TOSSPAY / NAVERPAY (모바일 테스트 결제)
 --                    ONSITE (모바일 주문 후 트럭에서 결제) / COUNTER (현장 주문을 운영자가 입력)
 --   refunded_at    : 환불한 시각 (환불 안 했으면 NULL). 환불된 주문은 매출에서 빠짐
+--   customer_token : 모바일 주문한 손님 폰에만 알려 주는 비밀 값 (손님이 직접 주문 취소할 때 본인 확인용)
 CREATE TABLE IF NOT EXISTS orders (
   id               BIGINT AUTO_INCREMENT PRIMARY KEY,
   business_day_id  INT          NOT NULL,
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS orders (
   is_paid          TINYINT(1)   NOT NULL DEFAULT 0,
   payment_method   VARCHAR(20)  NOT NULL DEFAULT '',
   refunded_at      DATETIME(3)  NULL,
+  customer_token   VARCHAR(64)  NOT NULL DEFAULT '',
   total_amount     INT          NOT NULL,
   memo             VARCHAR(100) NOT NULL DEFAULT '',
   created_at       DATETIME(3)  NOT NULL,
@@ -76,4 +78,12 @@ CREATE TABLE IF NOT EXISTS menu_images (
   data        MEDIUMBLOB   NOT NULL,
   updated_at  DATETIME(3)  NOT NULL,
   CONSTRAINT fk_menu_images_menu FOREIGN KEY (menu_id) REFERENCES menus(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 가게 설정 (바쁨 모드 등, 서버를 다시 켜도 유지)
+--   busy_mode : '1' 이면 바쁨 모드 (모바일 주문 전에 20~30분 대기 안내), '0' 이면 꺼짐
+CREATE TABLE IF NOT EXISTS store_settings (
+  setting_key    VARCHAR(50)  PRIMARY KEY,
+  setting_value  VARCHAR(200) NOT NULL,
+  updated_at     DATETIME(3)  NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -65,3 +65,8 @@ export function notifyOrderUpdated(order) {
   io?.to('admin').emit('order:updated', order);
   io?.to(`order:${order.businessDayId}:${order.orderNo}`).emit('order:updated', order);
 }
+
+// 손님이 직접 주문을 취소했을 때 운영자 화면에 알림
+export function notifyCustomerCancelled(order) {
+  io?.to('admin').emit('order:customer-cancelled', order);
+}

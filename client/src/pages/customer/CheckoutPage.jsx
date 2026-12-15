@@ -28,6 +28,7 @@ export default function CheckoutPage() {
   const [agree, setAgree] = useState(false);
   const [agreeError, setAgreeError] = useState('');
   const [phase, setPhase] = useState('idle'); // idle → paying → done
+  const [busyAsk, setBusyAsk] = useState(false); // 바쁨 안내 창
 
   // 결제 화면에 들어오면 최신 품절·영업 상태로 맞추기
   useEffect(() => {
@@ -41,12 +42,19 @@ export default function CheckoutPage() {
   const isOnline = ONLINE_PAYMENTS.includes(method);
   const busy = phase !== 'idle';
 
-  const pay = async () => {
+  // busyAcknowledged: 손님이 바쁨 안내(20~30분 이상)를 보고 "기다릴게요"를 눌렀는지
+  const pay = async (busyAcknowledged = false) => {
     if (busy || lines.length === 0) return;
     if (!agree) {
       setAgreeError('주문 내용 확인에 동의해 주세요.');
       return;
     }
+    // 가게가 바쁨 모드면 결제 직전에 대기 시간 안내부터
+    if (store.busy?.on && !busyAcknowledged) {
+      setBusyAsk(true);
+      return;
+    }
+    setBusyAsk(false);
     setPhase('paying');
     try {
       if (isOnline) await sleep(1200); // 테스트 결제: 결제창이 떴다가 승인되는 시간 흉내
@@ -56,6 +64,7 @@ export default function CheckoutPage() {
           items: lines.map((l) => ({ menuId: l.menu.id, quantity: l.quantity })),
           memo,
           paymentMethod: method,
+          busyAcknowledged,
         },
       });
       if (isOnline) {
@@ -67,6 +76,12 @@ export default function CheckoutPage() {
       navigate(`/order/${order.code}?dayId=${order.businessDayId}&new=1`, { replace: true });
     } catch (e) {
       setPhase('idle');
+      // 결제 화면을 연 뒤에 가게가 바쁨 모드로 바뀐 경우 → 안내 창을 띄우고 다시 확인 받기
+      if (e.data?.code === 'BUSY_CONFIRM_REQUIRED') {
+        await reload();
+        setBusyAsk(true);
+        return;
+      }
       showNotice(e.message);
       if (e.status === 409) reload(); // 품절·영업 종료 → 최신 상태로 (장바구니에서 자동으로 빠짐)
     }
@@ -175,10 +190,30 @@ export default function CheckoutPage() {
       {agreeError && <p className="form-error pay-agree-error">{agreeError}</p>}
 
       <div className="pay-bar">
-        <button className="btn btn-accent btn-lg btn-block" disabled={busy || !store.isOpen} onClick={pay}>
+        <button className="btn btn-accent btn-lg btn-block" disabled={busy || !store.isOpen} onClick={() => pay(false)}>
           {isOnline ? `${won(totalAmount)} 결제하기` : `${won(totalAmount)} 주문하기 (트럭에서 결제)`}
         </button>
       </div>
+
+      {busyAsk && (
+        <div className="pay-overlay" role="alertdialog" aria-modal="true" aria-labelledby="busy-title">
+          <div className="pay-overlay-box busy-box">
+            <div className="busy-icon" aria-hidden>🔥</div>
+            <strong id="busy-title">지금 주문이 몰렸어요</strong>
+            <p className="busy-text">
+              조리까지 <b>최소 20~30분 이상</b> 걸릴 수 있어요.
+              <br />
+              그래도 주문하시겠어요?
+            </p>
+            <div className="busy-actions">
+              <button className="btn btn-ghost" onClick={() => setBusyAsk(false)}>다음에 할게요</button>
+              <button className="btn btn-accent" onClick={() => pay(true)}>
+                기다릴게요, {isOnline ? '결제하기' : '주문하기'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {busy && (
         <div className="pay-overlay" role="alertdialog" aria-live="assertive">

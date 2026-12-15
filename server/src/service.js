@@ -1,6 +1,7 @@
 // =====================================================
 //  핵심 로직: 영업일 / 메뉴(품절) / 주문 / 매출 집계
 // =====================================================
+import crypto from 'node:crypto';
 import { pool, withTransaction } from './db.js';
 import { HttpError } from './errors.js';
 
@@ -115,14 +116,37 @@ export async function listDays() {
   return rows.map(mapDay);
 }
 
+// ---------- 바쁨 모드 ----------
+// 켜 두면 모바일 손님이 주문(결제) 직전에 "최소 20~30분 이상 걸릴 수 있어요" 안내를 보고 동의해야 주문됨
+export const BUSY_NOTICE = '지금 주문이 많아 조리까지 최소 20~30분 이상 걸릴 수 있어요.';
+
+async function getBusyMode(conn = pool) {
+  const [rows] = await conn.query("SELECT setting_value, updated_at FROM store_settings WHERE setting_key = 'busy_mode'");
+  const on = rows[0]?.setting_value === '1';
+  return { on, since: on ? rows[0].updated_at : null };
+}
+
+export async function setBusyMode(on, conn = pool) {
+  if (typeof on !== 'boolean') throw new HttpError(400, '바쁨 모드 값이 올바르지 않아요.');
+  await conn.query(
+    `INSERT INTO store_settings (setting_key, setting_value, updated_at) VALUES ('busy_mode', ?, ?)
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = VALUES(updated_at)`,
+    [on ? '1' : '0', new Date()]
+  );
+  invalidate('store');
+  return getStoreInfo();
+}
+
 export function getStoreInfo() {
   return cached('store', async () => {
     const openDay = await getOpenDay();
+    const busy = await getBusyMode();
     return {
       name: process.env.STORE_NAME || '푸드트럭',
       isOpen: Boolean(openDay),
       businessDay: openDay ? { id: openDay.id, openedAt: openDay.openedAt } : null,
       mockPayment: isMockPaymentEnabled(),
+      busy: { on: busy.on, since: busy.since, notice: BUSY_NOTICE },
     };
   });
 }
@@ -146,6 +170,7 @@ export async function closeDay() {
     'UPDATE business_days SET is_open = NULL, closed_at = ? WHERE id = ? AND is_open = 1',
     [new Date(), day.id]
   );
+  await setBusyMode(false); // 영업이 끝나면 바쁨 모드도 자동으로 끔
   invalidate('store');
   return getDay(day.id);
 }
@@ -386,9 +411,17 @@ function normalizeItems(items) {
  *  4) 주문 + 주문 상세 저장
  *  모두 하나의 트랜잭션이라 중간에 실패하면 아무것도 저장되지 않음
  */
-export async function createOrder({ channel, items, isPaid = false, memo = '', paymentMethod }) {
+export async function createOrder({ channel, items, isPaid = false, memo = '', paymentMethod, busyAcknowledged = false }) {
   if (!CHANNEL_PREFIX[channel]) throw new HttpError(400, '주문 경로가 올바르지 않아요.');
   const lines = normalizeItems(items);
+
+  // 바쁨 모드인데 손님이 대기 안내를 아직 확인하지 않았으면 주문을 받지 않고 안내부터 보여 주게 함
+  if (channel === 'MOBILE' && busyAcknowledged !== true) {
+    const store = await getStoreInfo();
+    if (store.busy.on) {
+      throw new HttpError(409, BUSY_NOTICE, { code: 'BUSY_CONFIRM_REQUIRED' });
+    }
+  }
 
   // 결제 수단 정하기
   let method;
@@ -417,6 +450,9 @@ export async function createOrder({ channel, items, isPaid = false, memo = '', p
     }
   }
   const cleanMemo = typeof memo === 'string' ? memo.trim().slice(0, 100) : '';
+
+  // 모바일 주문: 주문한 폰만 알 수 있는 취소용 비밀 값
+  const customerToken = channel === 'MOBILE' ? crypto.randomBytes(24).toString('hex') : '';
 
   const orderId = await withTransaction(async (conn) => {
     const day = await getOpenDay(conn);
@@ -455,9 +491,9 @@ export async function createOrder({ channel, items, isPaid = false, memo = '', p
 
     const [ins] = await conn.query(
       `INSERT INTO orders
-        (business_day_id, order_no, channel, status, is_paid, payment_method, total_amount, memo, created_at, updated_at)
-       VALUES (?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, ?)`,
-      [day.id, orderNo, channel, paid ? 1 : 0, method, total, cleanMemo, now, now]
+        (business_day_id, order_no, channel, status, is_paid, payment_method, total_amount, memo, customer_token, created_at, updated_at)
+       VALUES (?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, ?, ?)`,
+      [day.id, orderNo, channel, paid ? 1 : 0, method, total, cleanMemo, customerToken, now, now]
     );
     await conn.query(
       'INSERT INTO order_items (order_id, menu_id, menu_name, unit_price, quantity) VALUES ?',
@@ -471,7 +507,9 @@ export async function createOrder({ channel, items, isPaid = false, memo = '', p
     return ins.insertId;
   });
 
-  return getOrderById(orderId);
+  const order = await getOrderById(orderId);
+  // 비밀 값은 주문한 손님에게 이 응답으로 딱 한 번만 알려 줌 (조회·운영자 화면에는 안 나감)
+  return channel === 'MOBILE' ? { ...order, customerToken } : order;
 }
 
 // 손님이 입력한 주문번호로 찾기 ("M-012", "m12", "12", "T-003" 모두 가능)
@@ -527,6 +565,43 @@ export async function changeOrderStatus(id, status) {
       );
     }
     await conn.query('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?', [status, new Date(), id]);
+  });
+  return getOrderById(id);
+}
+
+/**
+ * 손님이 직접 주문 취소 (모바일 주문)
+ *  - 주문한 폰에 저장된 비밀 값(customerToken)이 맞아야 함 → 남의 주문은 취소 불가
+ *  - '접수됨' 상태일 때만 (조리가 시작되면 트럭에 문의)
+ *  - 온라인(테스트) 결제한 주문은 자동으로 환불 처리, 트럭에서 결제할 주문은 그냥 취소
+ */
+export async function cancelOrderByCustomer(id, token) {
+  if (typeof token !== 'string' || token.length < 10) throw new HttpError(403, '이 폰에서 한 주문만 취소할 수 있어요.');
+  await withTransaction(async (conn) => {
+    const [rows] = await conn.query(
+      `SELECT o.*, d.is_open AS day_open
+         FROM orders o JOIN business_days d ON d.id = o.business_day_id
+        WHERE o.id = ? FOR UPDATE`,
+      [id]
+    );
+    const row = rows[0];
+    const expected = Buffer.from(row?.customer_token || '');
+    const given = Buffer.from(token);
+    if (!row || row.channel !== 'MOBILE' || expected.length === 0 || expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+      throw new HttpError(403, '이 폰에서 한 주문만 취소할 수 있어요.');
+    }
+    if (row.status === 'CANCELLED') throw new HttpError(409, '이미 취소된 주문이에요.');
+    if (row.status !== 'RECEIVED') {
+      throw new HttpError(409, '조리가 이미 시작되어 취소할 수 없어요. 트럭에 문의해 주세요.');
+    }
+    if (row.day_open !== 1) throw new HttpError(409, '영업이 끝나서 취소할 수 없어요. 트럭에 문의해 주세요.');
+    const now = new Date();
+    const autoRefund = row.is_paid === 1 && ONLINE_PAYMENT_METHODS.includes(row.payment_method);
+    await conn.query("UPDATE orders SET status = 'CANCELLED', refunded_at = ?, updated_at = ? WHERE id = ?", [
+      autoRefund ? now : null,
+      now,
+      id,
+    ]);
   });
   return getOrderById(id);
 }

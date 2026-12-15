@@ -119,9 +119,16 @@ export function saveRecentOrder(order) {
       dayId: order.businessDayId,
       createdAt: order.createdAt,
       totalAmount: order.totalAmount,
+      token: order.customerToken || '', // 이 폰에서 주문을 취소할 때 쓰는 비밀 값
     });
     localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 10)));
   } catch {
     // 저장 못 해도 주문에는 지장 없음
   }
+}
+
+// 이 폰에서 한 주문이면 취소용 비밀 값을 돌려줌 (아니면 '')
+export function findRecentToken(code, dayId) {
+  const found = loadRecentOrders().find((o) => o.code === code && Number(o.dayId) === Number(dayId));
+  return found?.token || '';
 }

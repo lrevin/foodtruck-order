@@ -78,6 +78,15 @@ export default function AdminDashboard({ token, onLogout }) {
       if (order.businessDayId !== dayIdRef.current) return;
       setOrders((list) => upsert(list, order));
     });
+    socket.on('order:customer-cancelled', (order) => {
+      if (order.businessDayId !== dayIdRef.current) return;
+      setOrders((list) => upsert(list, order));
+      playBeep();
+      showToast(
+        `🙅 손님이 ${order.code} 주문을 취소했어요${order.refundedAt ? ' (자동 환불)' : ''}`,
+        'error'
+      );
+    });
     socket.on('menus:updated', setMenus);
     socket.on('store:updated', (s) => {
       setStore(s);
@@ -174,6 +183,19 @@ export default function AdminDashboard({ token, onLogout }) {
       return true;
     });
 
+  // ----- 바쁨 모드 -----
+  const busyOn = Boolean(store?.busy?.on);
+  const toggleBusy = () =>
+    withBusy('busy', async () => {
+      const next = await api('/admin/busy', { method: 'POST', admin: true, body: { on: !busyOn } });
+      setStore(next);
+      showToast(
+        next.busy.on
+          ? '🔥 바쁨 모드 켜짐 · 모바일 손님에게 주문 전 20~30분 대기 안내가 떠요'
+          : '바쁨 모드 꺼짐 · 모바일 주문이 평소처럼 바로 접수돼요'
+      );
+    });
+
   // ----- 영업 시작 / 종료 -----
   const openBusiness = () =>
     withBusy('day', async () => {
@@ -200,6 +222,18 @@ export default function AdminDashboard({ token, onLogout }) {
   return (
     <div className="a-app">
       <AdminHeader storeName={store?.name} isOpen={store ? isOpen : undefined} onLogout={onLogout}>
+        {isOpen && (
+          <button
+            className={`busy-toggle ${busyOn ? 'on' : ''}`}
+            aria-pressed={busyOn}
+            disabled={busyIds.has('busy')}
+            onClick={toggleBusy}
+            title="켜 두면 모바일 손님이 주문 전에 '최소 20~30분 이상 걸릴 수 있어요' 안내를 보고 동의해야 주문돼요"
+          >
+            <span className="busy-dot" aria-hidden />
+            🔥 바쁨! {busyOn ? 'ON' : 'OFF'}
+          </button>
+        )}
         <button className="btn btn-ghost-light btn-sm" onClick={() => setShowQr(true)}>손님용 QR</button>
         {store && (isOpen ? (
           <button className="btn btn-danger btn-sm" disabled={busyIds.has('day')} onClick={closeBusiness}>
@@ -211,6 +245,14 @@ export default function AdminDashboard({ token, onLogout }) {
           </button>
         ))}
       </AdminHeader>
+
+      {isOpen && busyOn && (
+        <div className="a-busy-banner" role="status">
+          <b>🔥 바쁨 모드 켜짐</b>
+          <span>모바일 손님은 주문 직전에 &quot;최소 20~30분 이상 걸릴 수 있어요&quot; 안내를 보고 동의해야 주문할 수 있어요.</span>
+          <button className="btn btn-sm busy-off-btn" disabled={busyIds.has('busy')} onClick={toggleBusy}>바쁨 모드 끄기</button>
+        </div>
+      )}
 
       {!connected && <div className="a-offline">실시간 연결이 끊겼어요. 다시 연결하는 중… (새 주문이 늦게 보일 수 있어요)</div>}
 

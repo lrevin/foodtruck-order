@@ -415,6 +415,34 @@ a { color: inherit; }
 .menu-form-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
 .menu-manage .input { margin-top: 0; padding: 9px 10px; font-size: 14px; }
 
+/* 바쁨 모드 */
+.busy-toggle { display: inline-flex; align-items: center; gap: 6px; border: 1.5px solid rgba(255, 255, 255, 0.3); background: transparent; color: #e9e1d4; font-size: 13px; font-weight: 800; padding: 7px 12px; border-radius: 10px; }
+.busy-toggle:hover:not(:disabled) { border-color: #fff; color: #fff; }
+.busy-dot { width: 8px; height: 8px; border-radius: 50%; background: #8a8177; }
+.busy-toggle.on { background: var(--tomato); border-color: var(--tomato); color: #fff; }
+.busy-toggle.on .busy-dot { background: #fff; animation: busyblink 1s ease-in-out infinite; }
+@keyframes busyblink { 50% { opacity: 0.25; } }
+.a-busy-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #fdecea; color: #8f2a20; border-bottom: 2px solid var(--tomato); padding: 10px 20px; font-size: 14px; }
+.a-busy-banner span { flex: 1; min-width: 240px; }
+.busy-off-btn { background: #fff; color: var(--tomato); border: 1.5px solid var(--tomato); }
+.busy-box { max-width: 340px; }
+.busy-icon { font-size: 40px; line-height: 1; margin-bottom: 4px; }
+.busy-text { margin: 6px 0 14px; font-size: 15px; color: var(--ink-2); line-height: 1.6; }
+.busy-text b { color: var(--tomato); }
+.busy-actions { display: flex; gap: 8px; width: 100%; }
+.busy-actions .btn { flex: 1; padding: 12px 8px; }
+.c-busy-note { background: #fdecea; color: #8f2a20; border-radius: 12px; padding: 10px 12px; font-size: 14px; font-weight: 600; margin: 12px 0 0; }
+
+/* 손님 주문 취소 */
+.c-cancel { margin-top: 12px; }
+.c-cancel-btn { color: var(--tomato); border-color: #f3c4bd; }
+.c-cancel-ask { background: #fff; border: 1.5px solid var(--tomato); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 6px; }
+.c-cancel-ask strong { font-size: 16px; }
+.c-cancel-ask span { font-size: 14px; color: var(--ink-2); }
+.c-cancel-actions { display: flex; gap: 8px; margin-top: 6px; }
+.c-cancel-actions .btn { flex: 1; }
+.c-cancel-note { text-align: center; font-size: 13px; color: var(--muted); margin: 12px 0 0; }
+
 /* 로그인 */
 .a-login { min-height: 100vh; display: grid; place-items: center; background: var(--ink); padding: 20px; }
 .a-login-card { width: 100%; max-width: 380px; background: #fff; border-radius: 20px; padding: 28px 24px; text-align: center; }

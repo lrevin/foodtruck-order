@@ -10,6 +10,7 @@ import {
   broadcastMenus,
   connectionCount,
   broadcastStore,
+  notifyCustomerCancelled,
   notifyOrderCreated,
   notifyOrderUpdated,
 } from './realtime.js';
@@ -51,6 +52,7 @@ export function createRouter() {
       items: req.body?.items,
       memo: req.body?.memo,
       paymentMethod: req.body?.paymentMethod,
+      busyAcknowledged: req.body?.busyAcknowledged === true, // 바쁨 안내를 손님이 확인했는지
     });
     notifyOrderCreated(order);
     res.status(201).json(order);
@@ -65,6 +67,14 @@ export function createRouter() {
       'X-Content-Type-Options': 'nosniff',
     });
     res.send(img.data);
+  }));
+
+  // 손님이 자기 주문 취소 {token: 주문할 때 받은 비밀 값}
+  router.post('/orders/:id/cancel', wrap(async (req, res) => {
+    const order = await service.cancelOrderByCustomer(toId(req.params.id), req.body?.token);
+    notifyOrderUpdated(order);
+    notifyCustomerCancelled(order);
+    res.json(order);
   }));
 
   // 주문번호로 내 주문 상태 조회
@@ -152,6 +162,13 @@ export function createRouter() {
     const menus = await service.updateMenu(toId(req.params.id), patch);
     broadcastMenus(menus); // 손님 화면에 즉시 반영
     res.json(menus);
+  }));
+
+  // 바쁨 모드 켜기/끄기 {on: true|false}
+  router.post('/admin/busy', wrap(async (req, res) => {
+    const store = await service.setBusyMode(req.body?.on);
+    broadcastStore(store);
+    res.json(store);
   }));
 
   router.post('/admin/business-day/open', wrap(async (req, res) => {

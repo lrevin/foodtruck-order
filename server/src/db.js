@@ -102,6 +102,7 @@ export async function initDb() {
   await ensureColumn('menus', 'is_deleted', 'is_deleted TINYINT(1) NOT NULL DEFAULT 0 AFTER is_sold_out');
   await ensureColumn('orders', 'payment_method', "payment_method VARCHAR(20) NOT NULL DEFAULT '' AFTER is_paid");
   await ensureColumn('orders', 'refunded_at', 'refunded_at DATETIME(3) NULL AFTER payment_method');
+  await ensureColumn('orders', 'customer_token', "customer_token VARCHAR(64) NOT NULL DEFAULT '' AFTER refunded_at");
 
   // 영수증 내역(시간순 조회)을 빠르게 하는 색인
   const [idx] = await pool.query(

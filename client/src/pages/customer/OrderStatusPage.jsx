@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api.js';
-import { ACTIVE_STATUSES, ONLINE_PAYMENTS, PAYMENT_LABEL, STATUS_LABEL, timeText, won } from '../../lib/format.js';
+import { ACTIVE_STATUSES, ONLINE_PAYMENTS, PAYMENT_LABEL, STATUS_LABEL, findRecentToken, timeText, won } from '../../lib/format.js';
 import { createSocket } from '../../lib/socket.js';
 
 const STEPS = [
@@ -24,8 +24,12 @@ export default function OrderStatusPage() {
   const [params] = useSearchParams();
   const dayId = params.get('dayId');
   const isNew = params.get('new') === '1';
+  const { store } = useOutletContext();
   const [order, setOrder] = useState(null);
   const [error, setError] = useState('');
+  const [cancelAsk, setCancelAsk] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState('');
   const lastStatus = useRef(null);
 
   const load = useCallback(async () => {
@@ -96,6 +100,25 @@ export default function OrderStatusPage() {
   }
   if (!order) return <div className="c-empty">주문을 불러오는 중…</div>;
 
+  // 이 폰에서 한 주문이면 취소용 비밀 값이 저장돼 있음
+  const token = order.channel === 'MOBILE' ? findRecentToken(order.code, order.businessDayId) : '';
+  const isOnlinePaid = order.isPaid && ONLINE_PAYMENTS.includes(order.paymentMethod);
+
+  const cancelOrder = async () => {
+    setCancelling(true);
+    setCancelError('');
+    try {
+      const updated = await api(`/orders/${order.id}/cancel`, { method: 'POST', body: { token } });
+      setOrder(updated);
+      setCancelAsk(false);
+    } catch (e) {
+      setCancelError(e.message);
+      load();
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   const stepIndex = STEPS.findIndex((s) => s.key === order.status);
   const doneAll = order.status === 'PICKED_UP';
   const cancelled = order.status === 'CANCELLED';
@@ -164,6 +187,40 @@ export default function OrderStatusPage() {
           <strong>{won(order.totalAmount)}</strong>
         </div>
       </div>
+
+      {store?.busy?.on && ['RECEIVED', 'COOKING'].includes(order.status) && (
+        <p className="c-busy-note">🔥 지금 주문이 많아 조리까지 20~30분 이상 걸릴 수 있어요.</p>
+      )}
+
+      {/* 손님 직접 취소: 이 폰에서 한 주문 + 아직 조리 전일 때만 */}
+      {token && order.status === 'RECEIVED' && !order.refundedAt && (
+        <div className="c-cancel">
+          {!cancelAsk ? (
+            <button className="btn btn-ghost btn-block c-cancel-btn" onClick={() => setCancelAsk(true)}>
+              주문 취소
+            </button>
+          ) : (
+            <div className="c-cancel-ask" role="alertdialog" aria-labelledby="cancel-title">
+              <strong id="cancel-title">{order.code} 주문을 취소할까요?</strong>
+              <span>
+                {isOnlinePaid
+                  ? `${PAYMENT_LABEL[order.paymentMethod]} 결제 ${won(order.totalAmount)}은(는) 자동으로 환불돼요. (테스트 결제)`
+                  : '아직 결제 전이라 바로 취소돼요.'}
+              </span>
+              <div className="c-cancel-actions">
+                <button className="btn btn-ghost" disabled={cancelling} onClick={() => setCancelAsk(false)}>취소 안 할래요</button>
+                <button className="btn btn-danger" disabled={cancelling} onClick={cancelOrder}>
+                  {cancelling ? '취소하는 중…' : '네, 취소할게요'}
+                </button>
+              </div>
+            </div>
+          )}
+          {cancelError && <p className="form-error">{cancelError}</p>}
+        </div>
+      )}
+      {token && ['COOKING', 'READY'].includes(order.status) && (
+        <p className="c-cancel-note">조리가 시작되어 앱에서는 취소할 수 없어요. 트럭에 문의해 주세요.</p>
+      )}
 
       <p className="c-hint">이 화면을 켜 두면 상태가 바뀔 때 자동으로 알려 드려요.</p>
       <Link className="btn btn-ghost btn-block" to="/">메뉴로 돌아가기</Link>
