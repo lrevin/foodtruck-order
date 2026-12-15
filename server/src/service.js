@@ -1,0 +1,431 @@
+// =====================================================
+//  핵심 로직: 영업일 / 메뉴(품절) / 주문 / 매출 집계
+// =====================================================
+import { pool, withTransaction } from './db.js';
+import { HttpError } from './errors.js';
+
+// ---------- 공통 ----------
+export const STATUSES = ['RECEIVED', 'COOKING', 'READY', 'PICKED_UP', 'CANCELLED'];
+const STATUS_LABEL = {
+  RECEIVED: '접수됨',
+  COOKING: '조리 중',
+  READY: '준비 완료',
+  PICKED_UP: '수령 완료',
+  CANCELLED: '취소됨',
+};
+
+// 어떤 상태에서 어떤 상태로 바꿀 수 있는지 (실수했을 때 되돌리기 포함)
+const TRANSITIONS = {
+  RECEIVED: ['COOKING', 'READY', 'CANCELLED'],
+  COOKING: ['RECEIVED', 'READY', 'CANCELLED'],
+  READY: ['COOKING', 'PICKED_UP', 'CANCELLED'],
+  PICKED_UP: ['READY'],
+  CANCELLED: ['RECEIVED'],
+};
+
+// 주문 번호 앞글자: 모바일 = M, 현장(트럭 앞 구두 주문) = T
+// 번호 자체는 모바일/현장 구분 없이 "먼저 들어온 순서"대로 1, 2, 3 ... 공통으로 매김
+export const CHANNEL_PREFIX = { MOBILE: 'M', ONSITE: 'T' };
+
+export function orderCode(channel, orderNo) {
+  return `${CHANNEL_PREFIX[channel]}-${String(orderNo).padStart(3, '0')}`;
+}
+
+const toNumber = (v) => Number(v ?? 0);
+
+// ---------- 영업일 ----------
+function mapDay(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    openedAt: row.opened_at,
+    closedAt: row.closed_at,
+    isOpen: row.is_open === 1,
+    lastOrderNo: row.last_order_no,
+  };
+}
+
+export async function getOpenDay(conn = pool) {
+  const [rows] = await conn.query('SELECT * FROM business_days WHERE is_open = 1 LIMIT 1');
+  return mapDay(rows[0]);
+}
+
+export async function getLatestDay(conn = pool) {
+  const [rows] = await conn.query('SELECT * FROM business_days ORDER BY id DESC LIMIT 1');
+  return mapDay(rows[0]);
+}
+
+export async function getDay(id, conn = pool) {
+  const [rows] = await conn.query('SELECT * FROM business_days WHERE id = ?', [id]);
+  return mapDay(rows[0]);
+}
+
+export async function listDays() {
+  const [rows] = await pool.query('SELECT * FROM business_days ORDER BY id DESC LIMIT 90');
+  return rows.map(mapDay);
+}
+
+export async function getStoreInfo() {
+  const openDay = await getOpenDay();
+  return {
+    name: process.env.STORE_NAME || '푸드트럭',
+    isOpen: Boolean(openDay),
+    businessDay: openDay,
+  };
+}
+
+export async function openDay() {
+  try {
+    await pool.query('INSERT INTO business_days (opened_at, is_open) VALUES (?, 1)', [new Date()]);
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') throw new HttpError(409, '이미 영업 중이에요.');
+    throw err;
+  }
+  return getOpenDay();
+}
+
+export async function closeDay() {
+  const day = await getOpenDay();
+  if (!day) throw new HttpError(409, '지금은 영업 중이 아니에요.');
+  await pool.query(
+    'UPDATE business_days SET is_open = NULL, closed_at = ? WHERE id = ? AND is_open = 1',
+    [new Date(), day.id]
+  );
+  return getDay(day.id);
+}
+
+// ---------- 메뉴 ----------
+function mapMenu(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    price: row.price,
+    description: row.description,
+    emoji: row.emoji,
+    imageUrl: row.image_url || '',
+    isSoldOut: row.is_sold_out === 1,
+    sortOrder: row.sort_order,
+  };
+}
+
+export async function listMenus() {
+  const [rows] = await pool.query('SELECT * FROM menus ORDER BY sort_order, id');
+  return rows.map(mapMenu);
+}
+
+export async function updateMenu(id, patch = {}) {
+  const sets = [];
+  const values = [];
+
+  if ('isSoldOut' in patch) {
+    if (typeof patch.isSoldOut !== 'boolean') throw new HttpError(400, '품절 값이 올바르지 않아요.');
+    sets.push('is_sold_out = ?');
+    values.push(patch.isSoldOut ? 1 : 0);
+  }
+  if ('name' in patch) {
+    const name = typeof patch.name === 'string' ? patch.name.trim() : '';
+    if (name.length < 1 || name.length > 30) throw new HttpError(400, '메뉴 이름은 1~30자로 적어 주세요.');
+    sets.push('name = ?');
+    values.push(name);
+  }
+  if ('price' in patch) {
+    const price = Number(patch.price);
+    if (!Number.isInteger(price) || price < 0 || price > 1000000) {
+      throw new HttpError(400, '가격은 0 ~ 1,000,000 사이의 정수로 적어 주세요.');
+    }
+    sets.push('price = ?');
+    values.push(price);
+  }
+  if ('description' in patch) {
+    const desc = typeof patch.description === 'string' ? patch.description.trim() : '';
+    if (desc.length > 100) throw new HttpError(400, '설명은 100자 이내로 적어 주세요.');
+    sets.push('description = ?');
+    values.push(desc);
+  }
+  if ('emoji' in patch) {
+    const emoji = typeof patch.emoji === 'string' ? patch.emoji.trim() : '';
+    if (emoji.length > 8) throw new HttpError(400, '이모지는 하나만 넣어 주세요.');
+    sets.push('emoji = ?');
+    values.push(emoji);
+  }
+  if (sets.length === 0) throw new HttpError(400, '바꿀 내용이 없어요.');
+
+  // 품절로 바꾸는 순간, 진행 중인 주문 트랜잭션이 끝날 때까지 기다렸다가 반영됨 (동시성 안전)
+  const [result] = await pool.query(`UPDATE menus SET ${sets.join(', ')} WHERE id = ?`, [...values, id]);
+  if (result.affectedRows === 0) throw new HttpError(404, '메뉴를 찾을 수 없어요.');
+  return listMenus();
+}
+
+// ---------- 주문 ----------
+function mapOrder(row, items) {
+  return {
+    id: row.id,
+    businessDayId: row.business_day_id,
+    orderNo: row.order_no,
+    code: orderCode(row.channel, row.order_no),
+    channel: row.channel,
+    status: row.status,
+    isPaid: row.is_paid === 1,
+    totalAmount: row.total_amount,
+    memo: row.memo,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    items: items.map((it) => ({
+      menuId: it.menu_id,
+      name: it.menu_name,
+      unitPrice: it.unit_price,
+      quantity: it.quantity,
+    })),
+  };
+}
+
+async function withItems(rows, conn = pool) {
+  if (rows.length === 0) return [];
+  const [items] = await conn.query(
+    'SELECT * FROM order_items WHERE order_id IN (?) ORDER BY id',
+    [rows.map((r) => r.id)]
+  );
+  const grouped = new Map();
+  for (const it of items) {
+    if (!grouped.has(it.order_id)) grouped.set(it.order_id, []);
+    grouped.get(it.order_id).push(it);
+  }
+  return rows.map((r) => mapOrder(r, grouped.get(r.id) || []));
+}
+
+export async function getOrderById(id, conn = pool) {
+  const [rows] = await conn.query('SELECT * FROM orders WHERE id = ?', [id]);
+  if (rows.length === 0) throw new HttpError(404, '주문을 찾을 수 없어요.');
+  const [order] = await withItems(rows, conn);
+  return order;
+}
+
+export async function listOrdersOfDay(dayId) {
+  const [rows] = await pool.query(
+    'SELECT * FROM orders WHERE business_day_id = ? ORDER BY order_no ASC',
+    [dayId]
+  );
+  return withItems(rows);
+}
+
+// 장바구니 검사: 같은 메뉴는 합치고, 수량 범위 확인
+function normalizeItems(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new HttpError(400, '메뉴를 하나 이상 담아 주세요.');
+  }
+  const merged = new Map();
+  for (const item of items) {
+    const menuId = Number(item?.menuId);
+    const quantity = Number(item?.quantity);
+    if (!Number.isInteger(menuId) || menuId <= 0 || !Number.isInteger(quantity) || quantity < 1) {
+      throw new HttpError(400, '주문 수량이 올바르지 않아요.');
+    }
+    merged.set(menuId, (merged.get(menuId) || 0) + quantity);
+  }
+  for (const quantity of merged.values()) {
+    if (quantity > 20) throw new HttpError(400, '한 메뉴는 한 번에 최대 20개까지 주문할 수 있어요.');
+  }
+  return [...merged].map(([menuId, quantity]) => ({ menuId, quantity }));
+}
+
+/**
+ * 주문 만들기 (모바일 / 현장 공통)
+ *  1) 영업 중인지 확인
+ *  2) 메뉴를 잠그고(공유 잠금) 품절 여부 확인 → 품절이면 거절
+ *  3) 영업일 행을 잠그고 주문 번호 +1 발급  ← 먼저 도착한 주문이 무조건 더 작은 번호
+ *  4) 주문 + 주문 상세 저장
+ *  모두 하나의 트랜잭션이라 중간에 실패하면 아무것도 저장되지 않음
+ */
+export async function createOrder({ channel, items, isPaid = false, memo = '' }) {
+  if (!CHANNEL_PREFIX[channel]) throw new HttpError(400, '주문 경로가 올바르지 않아요.');
+  const lines = normalizeItems(items);
+  const cleanMemo = typeof memo === 'string' ? memo.trim().slice(0, 100) : '';
+
+  const orderId = await withTransaction(async (conn) => {
+    const day = await getOpenDay(conn);
+    if (!day) throw new HttpError(409, '지금은 주문을 받지 않는 시간이에요. (영업 준비 중)');
+
+    const [menuRows] = await conn.query(
+      'SELECT * FROM menus WHERE id IN (?) LOCK IN SHARE MODE',
+      [lines.map((l) => l.menuId)]
+    );
+    const menuById = new Map(menuRows.map((m) => [m.id, m]));
+    const soldOut = [];
+    for (const line of lines) {
+      const menu = menuById.get(line.menuId);
+      if (!menu) throw new HttpError(400, '존재하지 않는 메뉴가 있어요. 새로고침 해 주세요.');
+      if (menu.is_sold_out === 1) soldOut.push(menu);
+    }
+    if (soldOut.length > 0) {
+      throw new HttpError(409, `품절된 메뉴가 있어요: ${soldOut.map((m) => m.name).join(', ')}`, {
+        code: 'SOLD_OUT',
+        soldOutMenuIds: soldOut.map((m) => m.id),
+      });
+    }
+
+    const total = lines.reduce((sum, l) => sum + menuById.get(l.menuId).price * l.quantity, 0);
+
+    // 주문 번호 발급 (이 UPDATE가 행 잠금을 걸기 때문에 동시에 들어와도 한 줄로 세워짐)
+    const [upd] = await conn.query(
+      'UPDATE business_days SET last_order_no = LAST_INSERT_ID(last_order_no + 1) WHERE id = ? AND is_open = 1',
+      [day.id]
+    );
+    if (upd.affectedRows === 0) throw new HttpError(409, '방금 영업이 종료되었어요.');
+    const [[{ no }]] = await conn.query('SELECT LAST_INSERT_ID() AS no');
+    const orderNo = Number(no);
+    const now = new Date();
+
+    const [ins] = await conn.query(
+      `INSERT INTO orders
+        (business_day_id, order_no, channel, status, is_paid, total_amount, memo, created_at, updated_at)
+       VALUES (?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?)`,
+      [day.id, orderNo, channel, isPaid ? 1 : 0, total, cleanMemo, now, now]
+    );
+    await conn.query(
+      'INSERT INTO order_items (order_id, menu_id, menu_name, unit_price, quantity) VALUES ?',
+      [
+        lines.map((l) => {
+          const menu = menuById.get(l.menuId);
+          return [ins.insertId, menu.id, menu.name, menu.price, l.quantity];
+        }),
+      ]
+    );
+    return ins.insertId;
+  });
+
+  return getOrderById(orderId);
+}
+
+// 손님이 입력한 주문번호로 찾기 ("M-012", "m12", "12", "T-003" 모두 가능)
+export async function findOrderByCode(code, dayId) {
+  const match = String(code || '')
+    .trim()
+    .toUpperCase()
+    .match(/^(?:([MT])\s*-?\s*)?(\d{1,6})$/);
+  if (!match) throw new HttpError(400, '주문번호 형식이 올바르지 않아요. 예) M-012');
+  const prefix = match[1];
+  const orderNo = Number(match[2]);
+
+  let day = null;
+  if (dayId) day = await getDay(Number(dayId));
+  if (!day) day = (await getOpenDay()) || (await getLatestDay());
+  if (!day) throw new HttpError(404, '해당 주문번호를 찾을 수 없어요.');
+
+  const [rows] = await pool.query(
+    'SELECT * FROM orders WHERE business_day_id = ? AND order_no = ?',
+    [day.id, orderNo]
+  );
+  const row = rows[0];
+  if (!row || (prefix && CHANNEL_PREFIX[row.channel] !== prefix)) {
+    throw new HttpError(404, '해당 주문번호를 찾을 수 없어요. 번호를 다시 확인해 주세요.');
+  }
+  const [order] = await withItems(rows);
+  return order;
+}
+
+async function lockOrderForEdit(conn, id) {
+  const [rows] = await conn.query(
+    `SELECT o.*, d.is_open AS day_open
+       FROM orders o JOIN business_days d ON d.id = o.business_day_id
+      WHERE o.id = ? FOR UPDATE`,
+    [id]
+  );
+  const row = rows[0];
+  if (!row) throw new HttpError(404, '주문을 찾을 수 없어요.');
+  if (row.day_open !== 1) throw new HttpError(409, '영업이 종료된 날의 주문은 바꿀 수 없어요.');
+  return row;
+}
+
+export async function changeOrderStatus(id, status) {
+  if (!STATUSES.includes(status)) throw new HttpError(400, '주문 상태 값이 올바르지 않아요.');
+  await withTransaction(async (conn) => {
+    const row = await lockOrderForEdit(conn, id);
+    if (row.status === status) return;
+    if (!TRANSITIONS[row.status].includes(status)) {
+      throw new HttpError(
+        409,
+        `'${STATUS_LABEL[row.status]}' 상태에서는 '${STATUS_LABEL[status]}'(으)로 바꿀 수 없어요.`
+      );
+    }
+    await conn.query('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?', [status, new Date(), id]);
+  });
+  return getOrderById(id);
+}
+
+export async function setOrderPaid(id, isPaid) {
+  if (typeof isPaid !== 'boolean') throw new HttpError(400, '결제 값이 올바르지 않아요.');
+  await withTransaction(async (conn) => {
+    await lockOrderForEdit(conn, id);
+    await conn.query('UPDATE orders SET is_paid = ?, updated_at = ? WHERE id = ?', [
+      isPaid ? 1 : 0,
+      new Date(),
+      id,
+    ]);
+  });
+  return getOrderById(id);
+}
+
+// ---------- 매출 집계 (취소된 주문은 제외) ----------
+export async function getSalesReport(dayId) {
+  const day = await getDay(dayId);
+  if (!day) throw new HttpError(404, '해당 영업일을 찾을 수 없어요.');
+
+  const [menuRows] = await pool.query(
+    `SELECT oi.menu_id,
+            SUM(oi.quantity)                 AS qty,
+            SUM(oi.quantity * oi.unit_price) AS amount
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+      WHERE o.business_day_id = ? AND o.status <> 'CANCELLED'
+      GROUP BY oi.menu_id`,
+    [day.id]
+  );
+  const soldByMenu = new Map(menuRows.map((r) => [r.menu_id, r]));
+  const menus = await listMenus();
+  const perMenu = menus.map((m) => ({
+    menuId: m.id,
+    name: m.name,
+    emoji: m.emoji,
+    imageUrl: m.imageUrl,
+    price: m.price,
+    quantity: toNumber(soldByMenu.get(m.id)?.qty),
+    amount: toNumber(soldByMenu.get(m.id)?.amount),
+  }));
+
+  const [[sum]] = await pool.query(
+    `SELECT COUNT(*)                                                     AS orders,
+            COALESCE(SUM(total_amount), 0)                               AS revenue,
+            COALESCE(SUM(channel = 'MOBILE'), 0)                         AS mobile_orders,
+            COALESCE(SUM(CASE WHEN channel = 'MOBILE' THEN total_amount END), 0) AS mobile_revenue,
+            COALESCE(SUM(channel = 'ONSITE'), 0)                         AS onsite_orders,
+            COALESCE(SUM(CASE WHEN channel = 'ONSITE' THEN total_amount END), 0) AS onsite_revenue,
+            COALESCE(SUM(is_paid = 0), 0)                                AS unpaid_orders,
+            COALESCE(SUM(CASE WHEN is_paid = 0 THEN total_amount END), 0) AS unpaid_amount
+       FROM orders
+      WHERE business_day_id = ? AND status <> 'CANCELLED'`,
+    [day.id]
+  );
+  const [[cancel]] = await pool.query(
+    `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS amount
+       FROM orders WHERE business_day_id = ? AND status = 'CANCELLED'`,
+    [day.id]
+  );
+
+  return {
+    day,
+    perMenu,
+    totals: {
+      quantity: perMenu.reduce((s, m) => s + m.quantity, 0),
+      revenue: toNumber(sum.revenue),
+      orders: toNumber(sum.orders),
+      mobileOrders: toNumber(sum.mobile_orders),
+      mobileRevenue: toNumber(sum.mobile_revenue),
+      onsiteOrders: toNumber(sum.onsite_orders),
+      onsiteRevenue: toNumber(sum.onsite_revenue),
+      unpaidOrders: toNumber(sum.unpaid_orders),
+      unpaidAmount: toNumber(sum.unpaid_amount),
+      cancelledOrders: toNumber(cancel.cnt),
+      cancelledAmount: toNumber(cancel.amount),
+    },
+  };
+}

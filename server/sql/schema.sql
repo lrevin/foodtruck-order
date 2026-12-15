@@ -1,0 +1,62 @@
+-- =====================================================
+--  푸드트럭 주문 시스템 DB 스키마 (MySQL 8 / MariaDB)
+--  서버가 켜질 때 자동으로 실행됩니다. (이미 있으면 건너뜀)
+-- =====================================================
+
+-- 메뉴 (4종)
+CREATE TABLE IF NOT EXISTS menus (
+  id           INT AUTO_INCREMENT PRIMARY KEY,
+  name         VARCHAR(30)  NOT NULL,
+  price        INT          NOT NULL,
+  description  VARCHAR(100) NOT NULL DEFAULT '',
+  emoji        VARCHAR(16)  NOT NULL DEFAULT '',
+  image_url    VARCHAR(200) NOT NULL DEFAULT '',
+  is_sold_out  TINYINT(1)   NOT NULL DEFAULT 0,
+  sort_order   INT          NOT NULL DEFAULT 0
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 영업일 (영업 시작 ~ 영업 종료 한 번이 1개 행)
+--   is_open : 영업 중이면 1, 종료되면 NULL
+--             UNIQUE 라서 "영업 중"인 날은 동시에 딱 하나만 존재할 수 있음
+--   last_order_no : 그날 마지막으로 발급한 주문 번호 (모바일/현장 공통 순번)
+CREATE TABLE IF NOT EXISTS business_days (
+  id             INT AUTO_INCREMENT PRIMARY KEY,
+  opened_at      DATETIME(3) NOT NULL,
+  closed_at      DATETIME(3) NULL,
+  is_open        TINYINT(1)  NULL,
+  last_order_no  INT         NOT NULL DEFAULT 0,
+  UNIQUE KEY uq_business_days_open (is_open)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 주문
+--   channel : MOBILE(손님 모바일) / ONSITE(현장 구두 주문을 운영자가 입력)
+--   status  : RECEIVED(접수) → COOKING(조리 중) → READY(준비 완료) → PICKED_UP(수령 완료)
+--             CANCELLED(취소)
+CREATE TABLE IF NOT EXISTS orders (
+  id               BIGINT AUTO_INCREMENT PRIMARY KEY,
+  business_day_id  INT          NOT NULL,
+  order_no         INT          NOT NULL,
+  channel          VARCHAR(10)  NOT NULL,
+  status           VARCHAR(12)  NOT NULL DEFAULT 'RECEIVED',
+  is_paid          TINYINT(1)   NOT NULL DEFAULT 0,
+  total_amount     INT          NOT NULL,
+  memo             VARCHAR(100) NOT NULL DEFAULT '',
+  created_at       DATETIME(3)  NOT NULL,
+  updated_at       DATETIME(3)  NOT NULL,
+  UNIQUE KEY uq_orders_day_no (business_day_id, order_no),
+  KEY idx_orders_day_status (business_day_id, status),
+  CONSTRAINT fk_orders_day FOREIGN KEY (business_day_id) REFERENCES business_days(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 주문 상세 (메뉴 이름/가격은 주문 당시 값을 그대로 복사해서 저장)
+CREATE TABLE IF NOT EXISTS order_items (
+  id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+  order_id    BIGINT      NOT NULL,
+  menu_id     INT         NOT NULL,
+  menu_name   VARCHAR(30) NOT NULL,
+  unit_price  INT         NOT NULL,
+  quantity    INT         NOT NULL,
+  KEY idx_order_items_order (order_id),
+  CONSTRAINT fk_items_order FOREIGN KEY (order_id) REFERENCES orders(id),
+  CONSTRAINT fk_items_menu  FOREIGN KEY (menu_id)  REFERENCES menus(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

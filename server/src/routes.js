@@ -1,0 +1,140 @@
+// =====================================================
+//  REST API 주소 목록
+//   /api/store, /api/menus, /api/orders ...        → 손님용 (로그인 없음)
+//   /api/admin/...                                  → 운영자용 (로그인 필요)
+// =====================================================
+import express from 'express';
+import { checkPassword, requireAdmin, signAdminToken } from './auth.js';
+import { HttpError } from './errors.js';
+import {
+  broadcastMenus,
+  broadcastStore,
+  notifyOrderCreated,
+  notifyOrderUpdated,
+} from './realtime.js';
+import * as service from './service.js';
+
+// async 함수에서 난 에러를 Express 에러 처리기로 넘겨주는 도우미
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+const toId = (value) => {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, '번호가 올바르지 않아요.');
+  return id;
+};
+
+export function createRouter() {
+  const router = express.Router();
+
+  // ================= 손님용 =================
+  router.get('/health', (req, res) => res.json({ ok: true }));
+
+  router.get('/store', wrap(async (req, res) => {
+    res.json(await service.getStoreInfo());
+  }));
+
+  router.get('/menus', wrap(async (req, res) => {
+    res.json(await service.listMenus());
+  }));
+
+  // 모바일 주문 (결제는 트럭에서 → 미결제 상태로 접수)
+  router.post('/orders', wrap(async (req, res) => {
+    const order = await service.createOrder({
+      channel: 'MOBILE',
+      items: req.body?.items,
+      memo: req.body?.memo,
+      isPaid: false,
+    });
+    notifyOrderCreated(order);
+    res.status(201).json(order);
+  }));
+
+  // 주문번호로 내 주문 상태 조회
+  router.get('/orders/lookup/:code', wrap(async (req, res) => {
+    res.json(await service.findOrderByCode(req.params.code, req.query.dayId));
+  }));
+
+  // ================= 운영자용 =================
+  let failedLogins = 0;
+  router.post('/admin/login', wrap(async (req, res) => {
+    if (!checkPassword(req.body?.password)) {
+      failedLogins += 1;
+      // 비밀번호를 계속 틀리면 응답을 점점 늦춤 (무작위 대입 방지)
+      await new Promise((r) => setTimeout(r, Math.min(failedLogins, 10) * 300));
+      throw new HttpError(401, '비밀번호가 맞지 않아요.');
+    }
+    failedLogins = 0;
+    res.json({ token: signAdminToken() });
+  }));
+
+  router.use('/admin', requireAdmin);
+
+  // 주문 목록 (dayId 없으면 영업 중인 날, 그것도 없으면 가장 최근 영업일)
+  router.get('/admin/orders', wrap(async (req, res) => {
+    let day = null;
+    if (req.query.dayId) day = await service.getDay(toId(req.query.dayId));
+    if (!day) day = (await service.getOpenDay()) || (await service.getLatestDay());
+    const orders = day ? await service.listOrdersOfDay(day.id) : [];
+    res.json({ day, orders });
+  }));
+
+  // 현장(구두) 주문 입력 - 기본값: 결제 받음
+  router.post('/admin/orders', wrap(async (req, res) => {
+    const order = await service.createOrder({
+      channel: 'ONSITE',
+      items: req.body?.items,
+      memo: req.body?.memo,
+      isPaid: req.body?.isPaid !== false,
+    });
+    notifyOrderCreated(order);
+    res.status(201).json(order);
+  }));
+
+  router.patch('/admin/orders/:id/status', wrap(async (req, res) => {
+    const order = await service.changeOrderStatus(toId(req.params.id), req.body?.status);
+    notifyOrderUpdated(order);
+    res.json(order);
+  }));
+
+  router.patch('/admin/orders/:id/paid', wrap(async (req, res) => {
+    const order = await service.setOrderPaid(toId(req.params.id), req.body?.isPaid);
+    notifyOrderUpdated(order);
+    res.json(order);
+  }));
+
+  // 메뉴 품절 / 이름 / 가격 / 설명 변경
+  router.patch('/admin/menus/:id', wrap(async (req, res) => {
+    const patch = {};
+    for (const key of ['isSoldOut', 'name', 'price', 'description', 'emoji']) {
+      if (req.body && key in req.body) patch[key] = req.body[key];
+    }
+    const menus = await service.updateMenu(toId(req.params.id), patch);
+    broadcastMenus(menus); // 손님 화면에 즉시 반영
+    res.json(menus);
+  }));
+
+  router.post('/admin/business-day/open', wrap(async (req, res) => {
+    const day = await service.openDay();
+    broadcastStore(await service.getStoreInfo());
+    res.json(day);
+  }));
+
+  router.post('/admin/business-day/close', wrap(async (req, res) => {
+    const day = await service.closeDay();
+    broadcastStore(await service.getStoreInfo());
+    res.json(day);
+  }));
+
+  router.get('/admin/business-days', wrap(async (req, res) => {
+    res.json(await service.listDays());
+  }));
+
+  router.get('/admin/sales/:dayId', wrap(async (req, res) => {
+    res.json(await service.getSalesReport(toId(req.params.dayId)));
+  }));
+
+  // 없는 API 주소
+  router.use((req, res) => res.status(404).json({ message: '없는 API 주소예요.' }));
+
+  return router;
+}

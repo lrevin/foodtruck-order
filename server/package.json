@@ -1,0 +1,22 @@
+{
+  "name": "foodtruck-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "푸드트럭 주문 시스템 - API 서버 (Express + Socket.IO + MySQL)",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.12.0",
+    "socket.io": "^4.8.1"
+  }
+}

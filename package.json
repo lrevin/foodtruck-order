@@ -1,0 +1,11 @@
+{
+  "name": "foodtruck-order-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "푸드트럭 주문 시스템 (손님 모바일 웹 + 운영자 화면, AWS EC2 + RDS)",
+  "scripts": {
+    "setup": "npm install --prefix server && npm install --prefix client && npm run build --prefix client",
+    "build": "npm run build --prefix client",
+    "start": "npm start --prefix server"
+  }
+}
