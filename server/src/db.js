@@ -84,15 +84,33 @@ export async function initDb() {
     console.log('[DB] 기본 메뉴 4개를 등록했어요.');
   }
 
-  // 5) 사진 칸(image_url)이 없던 예전 DB라면 칸을 추가하고, 사진이 비어 있는 기본 메뉴에 사진 넣기
-  const [cols] = await pool.query(
-    `SELECT COUNT(*) AS cnt FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'menus' AND COLUMN_NAME = 'image_url'`,
+  // 5) 예전 버전으로 만든 DB라면 새로 생긴 칸을 자동으로 추가 (데이터는 그대로 유지)
+  const ensureColumn = async (table, column, ddl) => {
+    const [cols] = await pool.query(
+      `SELECT COUNT(*) AS cnt FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+      [dbName, table, column]
+    );
+    if (Number(cols[0].cnt) === 0) {
+      await pool.query(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+      console.log(`[DB] ${table}.${column} 칸을 추가했어요.`);
+    }
+  };
+  await ensureColumn('menus', 'image_url', "image_url VARCHAR(200) NOT NULL DEFAULT '' AFTER emoji");
+  await ensureColumn('menus', 'is_deleted', 'is_deleted TINYINT(1) NOT NULL DEFAULT 0 AFTER is_sold_out');
+  await ensureColumn('orders', 'payment_method', "payment_method VARCHAR(20) NOT NULL DEFAULT '' AFTER is_paid");
+
+  // 영수증 내역(시간순 조회)을 빠르게 하는 색인
+  const [idx] = await pool.query(
+    `SELECT COUNT(*) AS cnt FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'orders' AND INDEX_NAME = 'idx_orders_created'`,
     [dbName]
   );
-  if (Number(cols[0].cnt) === 0) {
-    await pool.query("ALTER TABLE menus ADD COLUMN image_url VARCHAR(200) NOT NULL DEFAULT '' AFTER emoji");
+  if (Number(idx[0].cnt) === 0) {
+    await pool.query('CREATE INDEX idx_orders_created ON orders (created_at)');
   }
+
+  // 사진이 비어 있는 기본 메뉴에 사진 넣기
   for (const m of DEFAULT_MENUS) {
     await pool.query("UPDATE menus SET image_url = ? WHERE name = ? AND image_url = ''", [m.imageUrl, m.name]);
   }

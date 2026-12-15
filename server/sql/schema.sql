@@ -3,7 +3,7 @@
 --  서버가 켜질 때 자동으로 실행됩니다. (이미 있으면 건너뜀)
 -- =====================================================
 
--- 메뉴 (4종)
+-- 메뉴 (운영자 화면에서 추가/삭제, 삭제는 숨김 처리라 지난 매출 기록이 유지됨)
 CREATE TABLE IF NOT EXISTS menus (
   id           INT AUTO_INCREMENT PRIMARY KEY,
   name         VARCHAR(30)  NOT NULL,
@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS menus (
   emoji        VARCHAR(16)  NOT NULL DEFAULT '',
   image_url    VARCHAR(200) NOT NULL DEFAULT '',
   is_sold_out  TINYINT(1)   NOT NULL DEFAULT 0,
+  is_deleted   TINYINT(1)   NOT NULL DEFAULT 0,
   sort_order   INT          NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -32,6 +33,8 @@ CREATE TABLE IF NOT EXISTS business_days (
 --   channel : MOBILE(손님 모바일) / ONSITE(현장 구두 주문을 운영자가 입력)
 --   status  : RECEIVED(접수) → COOKING(조리 중) → READY(준비 완료) → PICKED_UP(수령 완료)
 --             CANCELLED(취소)
+--   payment_method : CARD / KAKAOPAY / TOSSPAY / NAVERPAY (모바일 테스트 결제)
+--                    ONSITE (모바일 주문 후 트럭에서 결제) / COUNTER (현장 주문을 운영자가 입력)
 CREATE TABLE IF NOT EXISTS orders (
   id               BIGINT AUTO_INCREMENT PRIMARY KEY,
   business_day_id  INT          NOT NULL,
@@ -39,12 +42,14 @@ CREATE TABLE IF NOT EXISTS orders (
   channel          VARCHAR(10)  NOT NULL,
   status           VARCHAR(12)  NOT NULL DEFAULT 'RECEIVED',
   is_paid          TINYINT(1)   NOT NULL DEFAULT 0,
+  payment_method   VARCHAR(20)  NOT NULL DEFAULT '',
   total_amount     INT          NOT NULL,
   memo             VARCHAR(100) NOT NULL DEFAULT '',
   created_at       DATETIME(3)  NOT NULL,
   updated_at       DATETIME(3)  NOT NULL,
   UNIQUE KEY uq_orders_day_no (business_day_id, order_no),
   KEY idx_orders_day_status (business_day_id, status),
+  KEY idx_orders_created (created_at),
   CONSTRAINT fk_orders_day FOREIGN KEY (business_day_id) REFERENCES business_days(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

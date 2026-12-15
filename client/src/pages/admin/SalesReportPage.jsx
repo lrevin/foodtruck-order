@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import AdminHeader from '../../components/AdminHeader.jsx';
 import MenuThumb from '../../components/MenuThumb.jsx';
+import ReceiptsView from '../../components/ReceiptsView.jsx';
 import { api } from '../../lib/api.js';
 import { dateText, timeText, won } from '../../lib/format.js';
 
 // 운영자 - 영업 결산 (메뉴별 판매 수량/금액, 총 판매량, 총 매출)
+//  제목 옆 [결산 | 영수증 내역] 으로 영수증 내역(최근 7일, 초 단위 시각)과 왔다 갔다 할 수 있음
 export default function SalesReportPage({ onLogout }) {
   const [params, setParams] = useSearchParams();
   const [days, setDays] = useState(null);
@@ -13,7 +15,15 @@ export default function SalesReportPage({ onLogout }) {
   const [storeName, setStoreName] = useState('');
   const [error, setError] = useState('');
 
+  const view = params.get('view') === 'receipts' ? 'receipts' : 'summary';
   const selectedId = Number(params.get('dayId')) || days?.[0]?.id || null;
+
+  const switchView = (next) => {
+    const nextParams = {};
+    if (next === 'receipts') nextParams.view = 'receipts';
+    else if (params.get('dayId')) nextParams.dayId = params.get('dayId');
+    setParams(nextParams);
+  };
 
   useEffect(() => {
     api('/store').then((s) => setStoreName(s.name)).catch(() => {});
@@ -41,7 +51,7 @@ export default function SalesReportPage({ onLogout }) {
   return (
     <div className="a-app">
       <AdminHeader storeName={storeName} onLogout={onLogout}>
-        <button className="btn btn-ghost-light btn-sm" onClick={() => window.print()} disabled={!report}>
+        <button className="btn btn-ghost-light btn-sm" onClick={() => window.print()} disabled={view === 'summary' && !report}>
           인쇄 / PDF
         </button>
       </AdminHeader>
@@ -49,10 +59,24 @@ export default function SalesReportPage({ onLogout }) {
       <div className="s-page">
         <div className="s-top">
           <div>
-            <h1>영업 결산</h1>
-            <p className="s-sub">취소된 주문은 빼고 계산해요.</p>
+            <div className="s-title-row">
+              <h1>영업 결산</h1>
+              <div className="s-views" role="tablist" aria-label="결산 보기 방식">
+                <button role="tab" aria-selected={view === 'summary'} className={view === 'summary' ? 'active' : ''} onClick={() => switchView('summary')}>
+                  결산
+                </button>
+                <button role="tab" aria-selected={view === 'receipts'} className={view === 'receipts' ? 'active' : ''} onClick={() => switchView('receipts')}>
+                  영수증 내역
+                </button>
+              </div>
+            </div>
+            <p className="s-sub">
+              {view === 'summary'
+                ? '취소된 주문은 빼고 계산해요.'
+                : '주문이 들어온 시각 순서예요. 최근 7일까지 볼 수 있어요. 줄을 누르면 영수증이 보여요.'}
+            </p>
           </div>
-          {days && days.length > 0 && (
+          {view === 'summary' && days && days.length > 0 && (
             <label className="s-select">
               <span>영업일 선택</span>
               <select
@@ -67,6 +91,10 @@ export default function SalesReportPage({ onLogout }) {
           )}
         </div>
 
+        {view === 'receipts' ? (
+          <ReceiptsView storeName={storeName} />
+        ) : (
+        <>
         {error && <p className="form-error">{error}</p>}
 
         {days && days.length === 0 && (
@@ -120,7 +148,13 @@ export default function SalesReportPage({ onLogout }) {
                   const share = report.totals.revenue ? (m.amount / report.totals.revenue) * 100 : 0;
                   return (
                     <tr key={m.menuId}>
-                      <td><span className="s-menu-cell"><MenuThumb menu={m} size="sm" />{m.name}</span></td>
+                      <td>
+                        <span className="s-menu-cell">
+                          <MenuThumb menu={m} size="sm" />
+                          {m.name}
+                          {m.isDeleted && <small className="s-deleted">삭제된 메뉴</small>}
+                        </span>
+                      </td>
                       <td className="num">{won(m.price)}</td>
                       <td className="num"><b>{m.quantity.toLocaleString('ko-KR')}</b>개</td>
                       <td className="num"><b>{won(m.amount)}</b></td>
@@ -163,6 +197,8 @@ export default function SalesReportPage({ onLogout }) {
               </p>
             )}
           </>
+        )}
+        </>
         )}
       </div>
     </div>

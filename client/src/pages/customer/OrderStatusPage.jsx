@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api.js';
-import { ACTIVE_STATUSES, STATUS_LABEL, timeText, won } from '../../lib/format.js';
+import { ACTIVE_STATUSES, ONLINE_PAYMENTS, PAYMENT_LABEL, STATUS_LABEL, timeText, won } from '../../lib/format.js';
 import { createSocket } from '../../lib/socket.js';
 
 const STEPS = [
@@ -136,7 +136,12 @@ export default function OrderStatusPage() {
         <div className="c-status-row">
           <span>결제</span>
           {order.isPaid ? (
-            <strong className="paid-yes">결제 완료</strong>
+            <strong className="paid-yes">
+              결제 완료
+              {PAYMENT_LABEL[order.paymentMethod] && order.paymentMethod !== 'COUNTER'
+                ? ` · ${PAYMENT_LABEL[order.paymentMethod]}${ONLINE_PAYMENTS.includes(order.paymentMethod) ? ' (테스트)' : ''}`
+                : ''}
+            </strong>
           ) : (
             <strong className="paid-no">트럭에서 결제해 주세요</strong>
           )}

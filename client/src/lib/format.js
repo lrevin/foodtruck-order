@@ -8,6 +8,35 @@ const KST = 'Asia/Seoul';
 export const timeText = (iso) =>
   new Date(iso).toLocaleTimeString('ko-KR', { timeZone: KST, hour: '2-digit', minute: '2-digit' });
 
+// 시:분:초 (24시간)
+export const timeSecText = (iso) =>
+  new Date(iso).toLocaleTimeString('ko-KR', {
+    timeZone: KST,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+
+// 월.일 (예: 12.15)
+export const shortDateText = (iso) => {
+  const parts = new Intl.DateTimeFormat('ko-KR', { timeZone: KST, month: 'numeric', day: 'numeric' }).formatToParts(new Date(iso));
+  const get = (t) => parts.find((p) => p.type === t)?.value;
+  return `${get('month')}.${get('day')}`;
+};
+
+// 오늘부터 n일 전까지 한국 날짜 목록 [{ value: 'YYYY-MM-DD', label: '12.15 (화)', tag: '오늘' }, ...]
+export function recentKstDates(n = 7) {
+  const list = [];
+  for (let i = 0; i < n; i += 1) {
+    const d = new Date(Date.now() - i * 86400000);
+    const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: KST, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+    const weekday = new Intl.DateTimeFormat('ko-KR', { timeZone: KST, weekday: 'short' }).format(d);
+    list.push({ value: ymd, label: `${shortDateText(d)} (${weekday})`, tag: i === 0 ? '오늘' : i === 1 ? '어제' : '' });
+  }
+  return list;
+}
+
 export const dateText = (iso) =>
   new Date(iso).toLocaleDateString('ko-KR', {
     timeZone: KST,
@@ -42,6 +71,17 @@ export const STATUS_LABEL = {
 };
 
 export const CHANNEL_LABEL = { MOBILE: '모바일', ONSITE: '현장' };
+
+// 결제 수단 이름
+export const PAYMENT_LABEL = {
+  CARD: '신용·체크카드',
+  KAKAOPAY: '카카오페이',
+  TOSSPAY: '토스페이',
+  NAVERPAY: '네이버페이',
+  ONSITE: '트럭에서 결제',
+  COUNTER: '현장 결제',
+};
+export const ONLINE_PAYMENTS = ['CARD', 'KAKAOPAY', 'TOSSPAY', 'NAVERPAY'];
 
 export const ACTIVE_STATUSES = ['RECEIVED', 'COOKING', 'READY'];
 

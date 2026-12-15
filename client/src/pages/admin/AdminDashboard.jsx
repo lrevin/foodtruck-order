@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AdminHeader from '../../components/AdminHeader.jsx';
-import MenuPanel from '../../components/MenuPanel.jsx';
 import OnsiteOrderPanel from '../../components/OnsiteOrderPanel.jsx';
 import OrderCard from '../../components/OrderCard.jsx';
 import QrModal from '../../components/QrModal.jsx';
@@ -162,23 +161,6 @@ export default function AdminDashboard({ token, onLogout }) {
     });
   };
 
-  // ----- 메뉴 -----
-  const toggleSoldOut = (menu) =>
-    withBusy(`menu-${menu.id}`, async () => {
-      const list = await api(`/admin/menus/${menu.id}`, { method: 'PATCH', admin: true, body: { isSoldOut: !menu.isSoldOut } });
-      setMenus(list);
-      showToast(`${menu.name} → ${menu.isSoldOut ? '판매 중' : '품절'} (손님 화면에 바로 반영됨)`);
-      return true;
-    });
-
-  const saveMenu = (menu, patch) =>
-    withBusy(`menu-${menu.id}`, async () => {
-      const list = await api(`/admin/menus/${menu.id}`, { method: 'PATCH', admin: true, body: patch });
-      setMenus(list);
-      showToast('메뉴를 수정했어요.');
-      return true;
-    });
-
   // ----- 현장 주문 -----
   const createOnsite = (payload) =>
     withBusy('onsite', async () => {
@@ -230,8 +212,8 @@ export default function AdminDashboard({ token, onLogout }) {
 
       <div className="a-layout">
         <aside className="a-side">
-          <MenuPanel menus={menus} busyIds={busyIds} onToggleSoldOut={toggleSoldOut} onSave={saveMenu} />
           <OnsiteOrderPanel menus={menus} disabled={!isOpen} onSubmit={createOnsite} />
+          <Link className="a-side-link" to="/admin/menus">품절·메뉴 수정은 <b>메뉴 관리</b>에서 →</Link>
         </aside>
 
         <main className="a-main">

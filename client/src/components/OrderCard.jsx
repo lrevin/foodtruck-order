@@ -1,4 +1,4 @@
-import { CHANNEL_LABEL, elapsedText, timeText, won } from '../lib/format.js';
+import { CHANNEL_LABEL, PAYMENT_LABEL, elapsedText, timeText, won } from '../lib/format.js';
 
 // 운영자 화면의 주문 카드 1장
 export default function OrderCard({ order, now, busy, onStatus, onPaid }) {
@@ -26,7 +26,10 @@ export default function OrderCard({ order, now, busy, onStatus, onPaid }) {
       {order.memo && <p className="o-memo">📝 {order.memo}</p>}
 
       <div className="o-pay">
-        <strong>{won(order.totalAmount)}</strong>
+        <div className="o-pay-amount">
+          <strong>{won(order.totalAmount)}</strong>
+          {PAYMENT_LABEL[order.paymentMethod] && <small>{PAYMENT_LABEL[order.paymentMethod]}</small>}
+        </div>
         {order.isPaid ? (
           <button className="pay-badge paid" disabled={busy} onClick={() => onPaid(order, false)} title="눌러서 결제 취소">
             ✓ 결제 완료

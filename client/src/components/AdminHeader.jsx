@@ -17,6 +17,7 @@ export default function AdminHeader({ storeName, isOpen, children, onLogout }) {
         <nav className="a-nav">
           <NavLink to="/admin" end>주문 관리</NavLink>
           <NavLink to="/admin/sales">영업 결산</NavLink>
+          <NavLink to="/admin/menus">메뉴 관리</NavLink>
         </nav>
       </div>
       <div className="a-header-right">

@@ -4,6 +4,7 @@ import { getToken, setToken } from '../../lib/api.js';
 import AdminLogin from './AdminLogin.jsx';
 import AdminDashboard from './AdminDashboard.jsx';
 import SalesReportPage from './SalesReportPage.jsx';
+import MenuManagePage from './MenuManagePage.jsx';
 
 // 운영자 화면 묶음: 로그인 안 했으면 로그인 화면부터
 export default function AdminApp() {
@@ -31,6 +32,7 @@ export default function AdminApp() {
     <Routes>
       <Route index element={<AdminDashboard token={token} onLogout={logout} />} />
       <Route path="sales" element={<SalesReportPage onLogout={logout} />} />
+      <Route path="menus" element={<MenuManagePage onLogout={logout} />} />
       <Route path="*" element={<Navigate to="/admin" replace />} />
     </Routes>
   );

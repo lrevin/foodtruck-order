@@ -1,51 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
 import MenuThumb from '../../components/MenuThumb.jsx';
-import { api } from '../../lib/api.js';
-import { saveRecentOrder, won } from '../../lib/format.js';
+import { won } from '../../lib/format.js';
 
-// 손님 - 메뉴 고르고 주문하기
+// 손님 - 메뉴 고르기 → "주문하기" 누르면 결제 화면(/checkout)으로
 export default function MenuOrderPage() {
-  const { store, menus, error, reload, reloadIfStale } = useOutletContext();
+  const { store, menus, error, reload, reloadIfStale, cart } = useOutletContext();
   const navigate = useNavigate();
-  const [cart, setCart] = useState({}); // { menuId: 수량 }
-  const [notice, setNotice] = useState('');
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [memo, setMemo] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const noticeTimer = useRef(null);
+  const [moving, setMoving] = useState(false);
 
   const isOpen = Boolean(store?.isOpen);
-
-  const showNotice = (text) => {
-    setNotice(text);
-    clearTimeout(noticeTimer.current);
-    noticeTimer.current = setTimeout(() => setNotice(''), 4000);
-  };
-  useEffect(() => () => clearTimeout(noticeTimer.current), []);
-
-  // 운영자가 품절로 바꾸면 → 장바구니에서 즉시 빼고 안내
-  useEffect(() => {
-    const soldOutInCart = menus.filter((m) => m.isSoldOut && cart[m.id]);
-    if (soldOutInCart.length > 0) {
-      setCart((prev) => {
-        const next = { ...prev };
-        soldOutInCart.forEach((m) => delete next[m.id]);
-        return next;
-      });
-      showNotice(`방금 품절되어 장바구니에서 뺐어요: ${soldOutInCart.map((m) => m.name).join(', ')}`);
-    }
-  }, [menus]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const cartLines = useMemo(
-    () =>
-      menus
-        .filter((m) => cart[m.id] > 0)
-        .map((m) => ({ menu: m, quantity: cart[m.id], subtotal: m.price * cart[m.id] })),
-    [menus, cart]
-  );
-  const totalQty = cartLines.reduce((s, l) => s + l.quantity, 0);
-  const totalAmount = cartLines.reduce((s, l) => s + l.subtotal, 0);
+  const { items, totalQty, totalAmount, changeQty } = cart;
 
   // 장바구니에 담긴 게 있을 때만, 화면이 켜져 있을 때 30초마다 품절·영업 상태 확인
   useEffect(() => {
@@ -56,47 +21,16 @@ export default function MenuOrderPage() {
     return () => clearInterval(timer);
   }, [totalQty > 0, reloadIfStale]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openSheet = async () => {
-    await reload(); // 주문 확인 직전에 최신 품절 상태로 맞추기
-    setSheetOpen(true);
-  };
-
-  const changeQty = (menuId, diff) => {
+  const add = (menuId, diff) => {
     if (diff > 0) reloadIfStale(10000); // 담을 때 오래된 정보면 최신으로
-    setCart((prev) => {
-      const q = Math.min(20, Math.max(0, (prev[menuId] || 0) + diff));
-      const next = { ...prev };
-      if (q === 0) delete next[menuId];
-      else next[menuId] = q;
-      return next;
-    });
+    changeQty(menuId, diff);
   };
 
-  const submitOrder = async () => {
-    if (submitting || cartLines.length === 0) return;
-    setSubmitting(true);
-    try {
-      const order = await api('/orders', {
-        method: 'POST',
-        body: {
-          items: cartLines.map((l) => ({ menuId: l.menu.id, quantity: l.quantity })),
-          memo,
-        },
-      });
-      saveRecentOrder(order);
-      setCart({});
-      setMemo('');
-      setSheetOpen(false);
-      navigate(`/order/${order.code}?dayId=${order.businessDayId}&new=1`);
-    } catch (e) {
-      showNotice(e.message);
-      if (e.status === 409) {
-        setSheetOpen(false);
-        reload();
-      }
-    } finally {
-      setSubmitting(false);
-    }
+  const goCheckout = async () => {
+    setMoving(true);
+    await reload(); // 결제 화면으로 가기 직전에 최신 품절 상태로 맞추기
+    setMoving(false);
+    navigate('/checkout');
   };
 
   if (error && menus.length === 0) {
@@ -120,7 +54,7 @@ export default function MenuOrderPage() {
 
       <section className="c-menu-list">
         {menus.map((m) => {
-          const qty = cart[m.id] || 0;
+          const qty = items[m.id] || 0;
           return (
             <article key={m.id} className={`c-menu ${m.isSoldOut ? 'is-soldout' : ''}`}>
               <MenuThumb menu={m} size="lg" />
@@ -133,14 +67,14 @@ export default function MenuOrderPage() {
                 {m.isSoldOut ? (
                   <span className="c-soldout-tag">품절</span>
                 ) : qty === 0 ? (
-                  <button className="btn btn-accent btn-sm" disabled={!isOpen} onClick={() => changeQty(m.id, 1)}>
+                  <button className="btn btn-accent btn-sm" disabled={!isOpen} onClick={() => add(m.id, 1)}>
                     담기
                   </button>
                 ) : (
                   <div className="stepper">
-                    <button aria-label="하나 빼기" onClick={() => changeQty(m.id, -1)}>−</button>
+                    <button aria-label="하나 빼기" onClick={() => add(m.id, -1)}>−</button>
                     <span>{qty}</span>
-                    <button aria-label="하나 더" disabled={qty >= 20} onClick={() => changeQty(m.id, 1)}>+</button>
+                    <button aria-label="하나 더" disabled={qty >= 20} onClick={() => add(m.id, 1)}>+</button>
                   </div>
                 )}
               </div>
@@ -149,9 +83,11 @@ export default function MenuOrderPage() {
         })}
       </section>
 
-      <p className="c-hint">주문 후 트럭에서 <b>주문번호</b>를 말하고 결제해 주세요.</p>
-
-      {notice && <div className="toast toast-warn" role="alert">{notice}</div>}
+      <p className="c-hint">
+        {store.mockPayment
+          ? '카드·간편결제로 미리 결제하거나, 트럭에서 결제할 수 있어요.'
+          : <>주문 후 트럭에서 <b>주문번호</b>를 말하고 결제해 주세요.</>}
+      </p>
 
       {totalQty > 0 && (
         <div className="c-cartbar">
@@ -159,48 +95,9 @@ export default function MenuOrderPage() {
             <span>{totalQty}개 담음</span>
             <strong>{won(totalAmount)}</strong>
           </div>
-          <button className="btn btn-accent btn-lg" disabled={!isOpen} onClick={openSheet}>
-            주문하기
+          <button className="btn btn-accent btn-lg" disabled={!isOpen || moving} onClick={goCheckout}>
+            {moving ? '확인 중…' : '주문하기'}
           </button>
-        </div>
-      )}
-
-      {sheetOpen && cartLines.length > 0 && (
-        <div className="sheet-backdrop" onClick={() => !submitting && setSheetOpen(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-            <div className="sheet-handle" />
-            <h2>주문 확인</h2>
-            <ul className="sheet-lines">
-              {cartLines.map((l) => (
-                <li key={l.menu.id}>
-                  <span className="sheet-line-name"><MenuThumb menu={l.menu} size="xs" />{l.menu.name} × {l.quantity}</span>
-                  <span>{won(l.subtotal)}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="sheet-total">
-              <span>합계</span>
-              <strong>{won(totalAmount)}</strong>
-            </div>
-            <label className="field">
-              <span>요청사항 (선택)</span>
-              <input
-                value={memo}
-                maxLength={50}
-                placeholder="예) 소스 적게 주세요"
-                onChange={(e) => setMemo(e.target.value)}
-              />
-            </label>
-            <p className="sheet-note">💳 결제는 트럭에서 주문번호를 말씀하시고 해 주세요.</p>
-            <div className="sheet-actions">
-              <button className="btn btn-ghost" disabled={submitting} onClick={() => setSheetOpen(false)}>
-                더 담기
-              </button>
-              <button className="btn btn-accent btn-lg" disabled={submitting} onClick={submitOrder}>
-                {submitting ? '주문 중…' : `${won(totalAmount)} 주문 확정`}
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </>

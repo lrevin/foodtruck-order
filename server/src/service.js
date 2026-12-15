@@ -23,6 +23,18 @@ const TRANSITIONS = {
   CANCELLED: ['RECEIVED'],
 };
 
+// 결제 수단
+//  모바일: CARD / KAKAOPAY / TOSSPAY / NAVERPAY = 온라인 결제(지금은 테스트 결제, 바로 승인)
+//          ONSITE = 주문만 하고 트럭에서 결제
+//  현장 주문: COUNTER = 운영자가 트럭에서 직접 결제 받음
+export const ONLINE_PAYMENT_METHODS = ['CARD', 'KAKAOPAY', 'TOSSPAY', 'NAVERPAY'];
+const MOBILE_PAYMENT_METHODS = [...ONLINE_PAYMENT_METHODS, 'ONSITE'];
+
+// 테스트 결제 사용 여부 (server/.env 에 MOCK_PAYMENT=false 를 넣으면 온라인 결제 버튼이 사라지고 현장 결제만 남음)
+export function isMockPaymentEnabled() {
+  return String(process.env.MOCK_PAYMENT ?? 'true').toLowerCase() !== 'false';
+}
+
 // 주문 번호 앞글자: 모바일 = M, 현장(트럭 앞 구두 주문) = T
 // 번호 자체는 모바일/현장 구분 없이 "먼저 들어온 순서"대로 1, 2, 3 ... 공통으로 매김
 export const CHANNEL_PREFIX = { MOBILE: 'M', ONSITE: 'T' };
@@ -108,6 +120,7 @@ export function getStoreInfo() {
       name: process.env.STORE_NAME || '푸드트럭',
       isOpen: Boolean(openDay),
       businessDay: openDay ? { id: openDay.id, openedAt: openDay.openedAt } : null,
+      mockPayment: isMockPaymentEnabled(),
     };
   });
 }
@@ -151,9 +164,63 @@ function mapMenu(row) {
 
 export function listMenus() {
   return cached('menus', async () => {
-    const [rows] = await pool.query('SELECT * FROM menus ORDER BY sort_order, id');
+    const [rows] = await pool.query('SELECT * FROM menus WHERE is_deleted = 0 ORDER BY sort_order, id');
     return rows.map(mapMenu);
   });
+}
+
+// 메뉴 입력값 검사 (추가·수정 공통). required=true 면 이름·가격 필수
+function validateMenuFields(input, { required }) {
+  const out = {};
+  if (required || 'name' in input) {
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (name.length < 1 || name.length > 30) throw new HttpError(400, '메뉴 이름은 1~30자로 적어 주세요.');
+    out.name = name;
+  }
+  if (required || 'price' in input) {
+    const price = Number(input.price);
+    if (input.price === '' || !Number.isInteger(price) || price < 0 || price > 1000000) {
+      throw new HttpError(400, '가격은 0 ~ 1,000,000 사이의 정수로 적어 주세요.');
+    }
+    out.price = price;
+  }
+  if ('description' in input) {
+    const desc = typeof input.description === 'string' ? input.description.trim() : '';
+    if (desc.length > 100) throw new HttpError(400, '설명은 100자 이내로 적어 주세요.');
+    out.description = desc;
+  }
+  if ('emoji' in input) {
+    const emoji = typeof input.emoji === 'string' ? input.emoji.trim() : '';
+    if (emoji.length > 8) throw new HttpError(400, '이모지는 하나만 넣어 주세요.');
+    out.emoji = emoji;
+  }
+  return out;
+}
+
+const MAX_MENUS = 20;
+
+// 메뉴 추가 (맨 뒤에 붙음)
+export async function createMenu(input = {}) {
+  const fields = validateMenuFields(input, { required: true });
+  const [[{ cnt }]] = await pool.query('SELECT COUNT(*) AS cnt FROM menus WHERE is_deleted = 0');
+  if (Number(cnt) >= MAX_MENUS) throw new HttpError(409, `메뉴는 최대 ${MAX_MENUS}개까지 등록할 수 있어요.`);
+  await pool.query(
+    `INSERT INTO menus (name, price, description, emoji, sort_order)
+     SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1 FROM menus`,
+    [fields.name, fields.price, fields.description ?? '', fields.emoji || '🍽️']
+  );
+  invalidate('menus');
+  return listMenus();
+}
+
+// 메뉴 삭제 = 숨김 처리 (지난 주문·매출 기록이 이 메뉴를 가리키고 있어서 실제로 지우지 않음)
+export async function deleteMenu(id) {
+  const [[{ cnt }]] = await pool.query('SELECT COUNT(*) AS cnt FROM menus WHERE is_deleted = 0');
+  if (Number(cnt) <= 1) throw new HttpError(409, '메뉴가 최소 1개는 있어야 해요.');
+  const [result] = await pool.query('UPDATE menus SET is_deleted = 1 WHERE id = ? AND is_deleted = 0', [id]);
+  invalidate('menus');
+  if (result.affectedRows === 0) throw new HttpError(404, '메뉴를 찾을 수 없어요.');
+  return listMenus();
 }
 
 export async function updateMenu(id, patch = {}) {
@@ -165,36 +232,22 @@ export async function updateMenu(id, patch = {}) {
     sets.push('is_sold_out = ?');
     values.push(patch.isSoldOut ? 1 : 0);
   }
-  if ('name' in patch) {
-    const name = typeof patch.name === 'string' ? patch.name.trim() : '';
-    if (name.length < 1 || name.length > 30) throw new HttpError(400, '메뉴 이름은 1~30자로 적어 주세요.');
-    sets.push('name = ?');
-    values.push(name);
-  }
-  if ('price' in patch) {
-    const price = Number(patch.price);
-    if (!Number.isInteger(price) || price < 0 || price > 1000000) {
-      throw new HttpError(400, '가격은 0 ~ 1,000,000 사이의 정수로 적어 주세요.');
+  const fields = validateMenuFields(patch, { required: false });
+  for (const [key, column] of [
+    ['name', 'name'],
+    ['price', 'price'],
+    ['description', 'description'],
+    ['emoji', 'emoji'],
+  ]) {
+    if (key in fields) {
+      sets.push(`${column} = ?`);
+      values.push(fields[key]);
     }
-    sets.push('price = ?');
-    values.push(price);
-  }
-  if ('description' in patch) {
-    const desc = typeof patch.description === 'string' ? patch.description.trim() : '';
-    if (desc.length > 100) throw new HttpError(400, '설명은 100자 이내로 적어 주세요.');
-    sets.push('description = ?');
-    values.push(desc);
-  }
-  if ('emoji' in patch) {
-    const emoji = typeof patch.emoji === 'string' ? patch.emoji.trim() : '';
-    if (emoji.length > 8) throw new HttpError(400, '이모지는 하나만 넣어 주세요.');
-    sets.push('emoji = ?');
-    values.push(emoji);
   }
   if (sets.length === 0) throw new HttpError(400, '바꿀 내용이 없어요.');
 
   // 품절로 바꾸는 순간, 진행 중인 주문 트랜잭션이 끝날 때까지 기다렸다가 반영됨 (동시성 안전)
-  const [result] = await pool.query(`UPDATE menus SET ${sets.join(', ')} WHERE id = ?`, [...values, id]);
+  const [result] = await pool.query(`UPDATE menus SET ${sets.join(', ')} WHERE id = ? AND is_deleted = 0`, [...values, id]);
   invalidate('menus');
   if (result.affectedRows === 0) throw new HttpError(404, '메뉴를 찾을 수 없어요.');
   return listMenus();
@@ -210,6 +263,7 @@ function mapOrder(row, items) {
     channel: row.channel,
     status: row.status,
     isPaid: row.is_paid === 1,
+    paymentMethod: row.payment_method || '',
     totalAmount: row.total_amount,
     memo: row.memo,
     createdAt: row.created_at,
@@ -280,9 +334,26 @@ function normalizeItems(items) {
  *  4) 주문 + 주문 상세 저장
  *  모두 하나의 트랜잭션이라 중간에 실패하면 아무것도 저장되지 않음
  */
-export async function createOrder({ channel, items, isPaid = false, memo = '' }) {
+export async function createOrder({ channel, items, isPaid = false, memo = '', paymentMethod }) {
   if (!CHANNEL_PREFIX[channel]) throw new HttpError(400, '주문 경로가 올바르지 않아요.');
   const lines = normalizeItems(items);
+
+  // 결제 수단 정하기
+  let method;
+  let paid;
+  if (channel === 'MOBILE') {
+    method = paymentMethod || 'ONSITE';
+    if (!MOBILE_PAYMENT_METHODS.includes(method)) throw new HttpError(400, '결제 수단이 올바르지 않아요.');
+    if (ONLINE_PAYMENT_METHODS.includes(method) && !isMockPaymentEnabled()) {
+      throw new HttpError(400, '지금은 온라인 결제를 받지 않아요. 트럭에서 결제해 주세요.');
+    }
+    // 테스트 결제: 실제로 돈이 오가지 않고 바로 '결제 완료'로 처리
+    // (나중에 PG사를 연결하면 이 자리에서 PG 결제 승인 결과를 확인하면 됨)
+    paid = ONLINE_PAYMENT_METHODS.includes(method);
+  } else {
+    method = 'COUNTER';
+    paid = Boolean(isPaid);
+  }
   const cleanMemo = typeof memo === 'string' ? memo.trim().slice(0, 100) : '';
 
   const orderId = await withTransaction(async (conn) => {
@@ -298,10 +369,11 @@ export async function createOrder({ channel, items, isPaid = false, memo = '' })
     for (const line of lines) {
       const menu = menuById.get(line.menuId);
       if (!menu) throw new HttpError(400, '존재하지 않는 메뉴가 있어요. 새로고침 해 주세요.');
-      if (menu.is_sold_out === 1) soldOut.push(menu);
+      if (menu.is_sold_out === 1 || menu.is_deleted === 1) soldOut.push(menu);
     }
     if (soldOut.length > 0) {
-      throw new HttpError(409, `품절된 메뉴가 있어요: ${soldOut.map((m) => m.name).join(', ')}`, {
+      const reason = soldOut.some((m) => m.is_deleted === 1) ? '판매가 끝났거나 품절된' : '품절된';
+      throw new HttpError(409, `${reason} 메뉴가 있어요: ${soldOut.map((m) => m.name).join(', ')}`, {
         code: 'SOLD_OUT',
         soldOutMenuIds: soldOut.map((m) => m.id),
       });
@@ -321,9 +393,9 @@ export async function createOrder({ channel, items, isPaid = false, memo = '' })
 
     const [ins] = await conn.query(
       `INSERT INTO orders
-        (business_day_id, order_no, channel, status, is_paid, total_amount, memo, created_at, updated_at)
-       VALUES (?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?)`,
-      [day.id, orderNo, channel, isPaid ? 1 : 0, total, cleanMemo, now, now]
+        (business_day_id, order_no, channel, status, is_paid, payment_method, total_amount, memo, created_at, updated_at)
+       VALUES (?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, ?)`,
+      [day.id, orderNo, channel, paid ? 1 : 0, method, total, cleanMemo, now, now]
     );
     await conn.query(
       'INSERT INTO order_items (order_id, menu_id, menu_name, unit_price, quantity) VALUES ?',
@@ -425,8 +497,13 @@ export async function getSalesReport(dayId) {
     [day.id]
   );
   const soldByMenu = new Map(menuRows.map((r) => [r.menu_id, r]));
-  const menus = await listMenus();
+  // 지금 메뉴 전부 + 삭제된 메뉴 중 이날 팔린 것
+  const [allRows] = await pool.query('SELECT * FROM menus ORDER BY sort_order, id');
+  const menus = allRows
+    .filter((r) => r.is_deleted === 0 || soldByMenu.has(r.id))
+    .map((r) => ({ ...mapMenu(r), isDeleted: r.is_deleted === 1 }));
   const perMenu = menus.map((m) => ({
+    isDeleted: m.isDeleted,
     menuId: m.id,
     name: m.name,
     emoji: m.emoji,
@@ -470,6 +547,59 @@ export async function getSalesReport(dayId) {
       unpaidAmount: toNumber(sum.unpaid_amount),
       cancelledOrders: toNumber(cancel.cnt),
       cancelledAmount: toNumber(cancel.amount),
+    },
+  };
+}
+
+// ---------- 영수증 내역 (최대 7일 전까지) ----------
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const RECEIPT_DAYS = 7; // 오늘 포함 7일
+
+// 한국 날짜 'YYYY-MM-DD' (오늘에서 daysAgo 만큼 전)
+function kstDateString(daysAgo = 0) {
+  return new Date(Date.now() + KST_OFFSET_MS - daysAgo * 86400000).toISOString().slice(0, 10);
+}
+
+// 한국 날짜 하루의 시작 시각(UTC Date)
+function kstDayStart(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d) - KST_OFFSET_MS);
+}
+
+/**
+ * date: 'YYYY-MM-DD' (한국 날짜, 최근 7일 안) 또는 'week' (최근 7일 전체)
+ * 주문이 들어온 시각 순서로, 취소된 주문도 포함해서 돌려줌 (화면에서 취소 표시)
+ */
+export async function listReceipts(date) {
+  const today = kstDateString(0);
+  const oldest = kstDateString(RECEIPT_DAYS - 1);
+  let from;
+  let to;
+  if (!date || date === 'week') {
+    from = kstDayStart(oldest);
+    to = new Date(kstDayStart(today).getTime() + 86400000);
+  } else {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, '날짜 형식이 올바르지 않아요. 예) 2026-12-15');
+    if (date < oldest || date > today) {
+      throw new HttpError(400, `영수증 내역은 최근 ${RECEIPT_DAYS}일(${oldest} ~ ${today})까지만 볼 수 있어요.`);
+    }
+    from = kstDayStart(date);
+    to = new Date(from.getTime() + 86400000);
+  }
+
+  const [rows] = await pool.query(
+    'SELECT * FROM orders WHERE created_at >= ? AND created_at < ? ORDER BY created_at ASC, id ASC',
+    [from, to]
+  );
+  const orders = await withItems(rows);
+  const valid = orders.filter((o) => o.status !== 'CANCELLED');
+  return {
+    range: { date: date || 'week', today, oldest },
+    orders,
+    summary: {
+      count: valid.length,
+      amount: valid.reduce((s, o) => s + o.totalAmount, 0),
+      cancelled: orders.length - valid.length,
     },
   };
 }

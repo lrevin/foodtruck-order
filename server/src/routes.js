@@ -42,13 +42,15 @@ export function createRouter() {
     res.json(await service.listMenus());
   }));
 
-  // 모바일 주문 (결제는 트럭에서 → 미결제 상태로 접수)
+  // 모바일 주문 + 결제
+  //  paymentMethod: CARD / KAKAOPAY / TOSSPAY / NAVERPAY → 테스트 결제(바로 결제 완료)
+  //                 ONSITE → 미결제로 접수, 트럭에서 결제
   router.post('/orders', wrap(async (req, res) => {
     const order = await service.createOrder({
       channel: 'MOBILE',
       items: req.body?.items,
       memo: req.body?.memo,
-      isPaid: false,
+      paymentMethod: req.body?.paymentMethod,
     });
     notifyOrderCreated(order);
     res.status(201).json(order);
@@ -107,6 +109,20 @@ export function createRouter() {
     res.json(order);
   }));
 
+  // 메뉴 추가 {name, price, description, emoji}
+  router.post('/admin/menus', wrap(async (req, res) => {
+    const menus = await service.createMenu(req.body || {});
+    broadcastMenus(menus);
+    res.status(201).json(menus);
+  }));
+
+  // 메뉴 삭제 (숨김 처리, 지난 매출 기록은 유지)
+  router.delete('/admin/menus/:id', wrap(async (req, res) => {
+    const menus = await service.deleteMenu(toId(req.params.id));
+    broadcastMenus(menus);
+    res.json(menus);
+  }));
+
   // 메뉴 품절 / 이름 / 가격 / 설명 변경
   router.patch('/admin/menus/:id', wrap(async (req, res) => {
     const patch = {};
@@ -132,6 +148,11 @@ export function createRouter() {
 
   router.get('/admin/business-days', wrap(async (req, res) => {
     res.json(await service.listDays());
+  }));
+
+  // 영수증 내역: ?date=YYYY-MM-DD (최근 7일 중 하루) 또는 ?date=week (7일 전체)
+  router.get('/admin/receipts', wrap(async (req, res) => {
+    res.json(await service.listReceipts(req.query.date));
   }));
 
   router.get('/admin/sales/:dayId', wrap(async (req, res) => {
