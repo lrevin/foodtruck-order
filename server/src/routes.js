@@ -52,7 +52,7 @@ export function createRouter() {
       items: req.body?.items,
       memo: req.body?.memo,
       paymentMethod: req.body?.paymentMethod,
-      busyAcknowledged: req.body?.busyAcknowledged === true, // 바쁨 안내를 손님이 확인했는지
+      busyAcknowledgedLevel: Number(req.body?.busyAcknowledgedLevel) || 0, // 손님이 확인한 바쁨 단계
     });
     notifyOrderCreated(order);
     res.status(201).json(order);
@@ -164,9 +164,9 @@ export function createRouter() {
     res.json(menus);
   }));
 
-  // 바쁨 모드 켜기/끄기 {on: true|false}
+  // 바쁨 단계 바꾸기 {level: 0(끔) | 1(약간 바쁨, 20분) | 2(많이 바쁨, 40분)}
   router.post('/admin/busy', wrap(async (req, res) => {
-    const store = await service.setBusyMode(req.body?.on);
+    const store = await service.setBusyLevel(Number(req.body?.level));
     broadcastStore(store);
     res.json(store);
   }));

@@ -30,6 +30,14 @@ export default function OrderStatusPage() {
   const [cancelAsk, setCancelAsk] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const [waitDismissed, setWaitDismissed] = useState(false);
+
+  // 10분 대기 알림 확인용 시계 (15초마다)
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(t);
+  }, []);
   const lastStatus = useRef(null);
 
   const load = useCallback(async () => {
@@ -119,6 +127,30 @@ export default function OrderStatusPage() {
     }
   };
 
+  // 주문한 지 10분이 지났는데 아직 '접수됨'이면 (조리 시작 전) 기다릴지 취소할지 물어봄
+  //  '기다리기'를 누르면 이 주문에 대해서는 다시 묻지 않음
+  const waitKey = `foodtruck_wait_ok_${order.businessDayId}_${order.orderNo}`;
+  let waitOk = waitDismissed;
+  try {
+    waitOk = waitOk || sessionStorage.getItem(waitKey) === '1';
+  } catch {
+    // 저장소를 못 쓰면 화면 상태만 사용
+  }
+  const showWaitAlert =
+    Boolean(token) &&
+    order.status === 'RECEIVED' &&
+    !order.refundedAt &&
+    !waitOk &&
+    now - new Date(order.createdAt).getTime() >= 10 * 60 * 1000;
+  const keepWaiting = () => {
+    setWaitDismissed(true);
+    try {
+      sessionStorage.setItem(waitKey, '1');
+    } catch {
+      // 무시
+    }
+  };
+
   const stepIndex = STEPS.findIndex((s) => s.key === order.status);
   const doneAll = order.status === 'PICKED_UP';
   const cancelled = order.status === 'CANCELLED';
@@ -188,8 +220,10 @@ export default function OrderStatusPage() {
         </div>
       </div>
 
-      {store?.busy?.on && ['RECEIVED', 'COOKING'].includes(order.status) && (
-        <p className="c-busy-note">🔥 지금 주문이 많아 조리까지 20~30분 이상 걸릴 수 있어요.</p>
+      {store?.busy?.level > 0 && ['RECEIVED', 'COOKING'].includes(order.status) && (
+        <p className="c-busy-note">
+          {store.busy.level === 2 ? '🔥' : '⏳'} 지금 주문이 {store.busy.level === 2 ? '많이 몰려' : '조금 밀려'} 있어 조리까지 약 {store.busy.minutes}분 정도 걸릴 수 있어요.
+        </p>
       )}
 
       {/* 손님 직접 취소: 이 폰에서 한 주문 + 아직 조리 전일 때만 */}
@@ -223,6 +257,24 @@ export default function OrderStatusPage() {
       )}
 
       <p className="c-hint">이 화면을 켜 두면 상태가 바뀔 때 자동으로 알려 드려요.</p>
+
+      {showWaitAlert && (
+        <div className="pay-overlay" role="alertdialog" aria-modal="true" aria-labelledby="wait-title">
+          <div className="pay-overlay-box busy-box">
+            <div className="busy-icon" aria-hidden>⏳</div>
+            <strong id="wait-title">조금만 더 기다려 주세요</strong>
+            <p className="busy-text">현장 주문이 많아서 조리 시간이 길어지고 있어요.</p>
+            {cancelError && <p className="form-error">{cancelError}</p>}
+            <div className="busy-actions">
+              <button className="btn btn-danger" disabled={cancelling} onClick={cancelOrder}>
+                {cancelling ? '취소하는 중…' : '주문 취소'}
+              </button>
+              <button className="btn btn-accent" disabled={cancelling} onClick={keepWaiting}>기다리기</button>
+            </div>
+            {isOnlinePaid && <small className="wait-refund-note">취소하면 {PAYMENT_LABEL[order.paymentMethod]} 결제는 자동으로 환불돼요. (테스트)</small>}
+          </div>
+        </div>
+      )}
       <Link className="btn btn-ghost btn-block" to="/">메뉴로 돌아가기</Link>
     </div>
   );

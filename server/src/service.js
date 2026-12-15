@@ -116,37 +116,76 @@ export async function listDays() {
   return rows.map(mapDay);
 }
 
-// ---------- 바쁨 모드 ----------
-// 켜 두면 모바일 손님이 주문(결제) 직전에 "최소 20~30분 이상 걸릴 수 있어요" 안내를 보고 동의해야 주문됨
-export const BUSY_NOTICE = '지금 주문이 많아 조리까지 최소 20~30분 이상 걸릴 수 있어요.';
+// ---------- 바쁨 모드 (단계) ----------
+// 0 = 꺼짐, 1 = 약간 바쁨(약 20분), 2 = 많이 바쁨(약 40분)
+// 켜 두면 모바일 손님이 주문(결제) 직전에 대기 시간 안내를 보고 동의해야 주문됨
+export const BUSY_LEVELS = {
+  1: { label: '약간 바쁨', minutes: 20 },
+  2: { label: '많이 바쁨', minutes: 40 },
+};
 
-async function getBusyMode(conn = pool) {
-  const [rows] = await conn.query("SELECT setting_value, updated_at FROM store_settings WHERE setting_key = 'busy_mode'");
-  const on = rows[0]?.setting_value === '1';
-  return { on, since: on ? rows[0].updated_at : null };
+function busyInfo(level, since = null) {
+  const def = BUSY_LEVELS[level];
+  if (!def) return { level: 0, on: false, label: '', minutes: 0, since: null, notice: '' };
+  return {
+    level,
+    on: true,
+    label: def.label,
+    minutes: def.minutes,
+    since,
+    notice: `지금 주문이 ${level === 2 ? '많이 몰려' : '조금 밀려'} 있어 조리까지 약 ${def.minutes}분 정도 걸릴 수 있어요.`,
+  };
 }
 
-export async function setBusyMode(on, conn = pool) {
-  if (typeof on !== 'boolean') throw new HttpError(400, '바쁨 모드 값이 올바르지 않아요.');
+async function getBusyLevel(conn = pool) {
+  const [rows] = await conn.query("SELECT setting_value, updated_at FROM store_settings WHERE setting_key = 'busy_mode'");
+  const level = Number(rows[0]?.setting_value || 0);
+  return busyInfo(BUSY_LEVELS[level] ? level : 0, rows[0]?.updated_at ?? null);
+}
+
+export async function setBusyLevel(level, conn = pool) {
+  if (![0, 1, 2].includes(level)) throw new HttpError(400, '바쁨 단계 값이 올바르지 않아요. (0, 1, 2)');
   await conn.query(
     `INSERT INTO store_settings (setting_key, setting_value, updated_at) VALUES ('busy_mode', ?, ?)
      ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = VALUES(updated_at)`,
-    [on ? '1' : '0', new Date()]
+    [String(level), new Date()]
   );
   invalidate('store');
   return getStoreInfo();
 }
 
+// ---------- 주문 자동 마감 ----------
+// 접수됨 + 조리 중 주문이 이 개수 이상 쌓이면 모바일 주문을 자동으로 막음 (현장 주문은 운영자 판단)
+// server/.env 의 MAX_PENDING_ORDERS 로 바꿀 수 있음 (기본 20)
+export function maxPendingOrders() {
+  const n = Number(process.env.MAX_PENDING_ORDERS || 20);
+  return Number.isInteger(n) && n > 0 ? n : 20;
+}
+
+// locking=true: 트랜잭션 안에서 다른 주문이 방금 커밋한 것까지 포함해 최신 값으로 셈 (잠금 읽기)
+async function countPendingOrders(dayId, conn = pool, locking = false) {
+  const [[{ cnt }]] = await conn.query(
+    `SELECT COUNT(*) AS cnt FROM orders WHERE business_day_id = ? AND status IN ('RECEIVED', 'COOKING')${locking ? ' LOCK IN SHARE MODE' : ''}`,
+    [dayId]
+  );
+  return Number(cnt);
+}
+
+export const ORDERS_FULL_MESSAGE = '지금 주문이 많이 밀려 있어 잠시 모바일 주문을 받지 않아요. 잠시 후 다시 시도해 주세요.';
+
 export function getStoreInfo() {
   return cached('store', async () => {
     const openDay = await getOpenDay();
-    const busy = await getBusyMode();
+    const busy = await getBusyLevel();
+    const max = maxPendingOrders();
+    const pending = openDay ? await countPendingOrders(openDay.id) : 0;
     return {
       name: process.env.STORE_NAME || '푸드트럭',
       isOpen: Boolean(openDay),
       businessDay: openDay ? { id: openDay.id, openedAt: openDay.openedAt } : null,
       mockPayment: isMockPaymentEnabled(),
-      busy: { on: busy.on, since: busy.since, notice: BUSY_NOTICE },
+      busy,
+      orderLimit: { max, pending, full: pending >= max },
     };
   });
 }
@@ -170,7 +209,7 @@ export async function closeDay() {
     'UPDATE business_days SET is_open = NULL, closed_at = ? WHERE id = ? AND is_open = 1',
     [new Date(), day.id]
   );
-  await setBusyMode(false); // 영업이 끝나면 바쁨 모드도 자동으로 끔
+  await setBusyLevel(0); // 영업이 끝나면 바쁨 모드도 자동으로 끔
   invalidate('store');
   return getDay(day.id);
 }
@@ -411,15 +450,18 @@ function normalizeItems(items) {
  *  4) 주문 + 주문 상세 저장
  *  모두 하나의 트랜잭션이라 중간에 실패하면 아무것도 저장되지 않음
  */
-export async function createOrder({ channel, items, isPaid = false, memo = '', paymentMethod, busyAcknowledged = false }) {
+export async function createOrder({ channel, items, isPaid = false, memo = '', paymentMethod, busyAcknowledgedLevel = 0 }) {
   if (!CHANNEL_PREFIX[channel]) throw new HttpError(400, '주문 경로가 올바르지 않아요.');
   const lines = normalizeItems(items);
 
-  // 바쁨 모드인데 손님이 대기 안내를 아직 확인하지 않았으면 주문을 받지 않고 안내부터 보여 주게 함
-  if (channel === 'MOBILE' && busyAcknowledged !== true) {
+  if (channel === 'MOBILE') {
     const store = await getStoreInfo();
-    if (store.busy.on) {
-      throw new HttpError(409, BUSY_NOTICE, { code: 'BUSY_CONFIRM_REQUIRED' });
+    // 주문이 너무 많이 쌓였으면 (빠른 안내용, 정확한 확인은 아래 트랜잭션 안에서 한 번 더)
+    if (store.orderLimit.full) throw new HttpError(409, ORDERS_FULL_MESSAGE, { code: 'ORDERS_FULL' });
+    // 바쁨 모드인데 손님이 지금 단계의 대기 안내를 아직 확인하지 않았으면 안내부터 보여 주게 함
+    //  (20분 안내를 본 뒤 40분으로 바뀌었으면 다시 확인 받음)
+    if (store.busy.level > 0 && !(Number(busyAcknowledgedLevel) >= store.busy.level)) {
+      throw new HttpError(409, store.busy.notice, { code: 'BUSY_CONFIRM_REQUIRED', busy: store.busy });
     }
   }
 
@@ -485,6 +527,10 @@ export async function createOrder({ channel, items, isPaid = false, memo = '', p
       [day.id]
     );
     if (upd.affectedRows === 0) throw new HttpError(409, '방금 영업이 종료되었어요.');
+    // 주문 번호 잠금을 잡은 뒤에 다시 세기 → 동시에 몰려도 20건을 넘지 않음
+    if (channel === 'MOBILE' && (await countPendingOrders(day.id, conn, true)) >= maxPendingOrders()) {
+      throw new HttpError(409, ORDERS_FULL_MESSAGE, { code: 'ORDERS_FULL' });
+    }
     const [[{ no }]] = await conn.query('SELECT LAST_INSERT_ID() AS no');
     const orderNo = Number(no);
     const now = new Date();
@@ -507,6 +553,7 @@ export async function createOrder({ channel, items, isPaid = false, memo = '', p
     return ins.insertId;
   });
 
+  invalidate('store'); // 쌓인 주문 수가 바뀜
   const order = await getOrderById(orderId);
   // 비밀 값은 주문한 손님에게 이 응답으로 딱 한 번만 알려 줌 (조회·운영자 화면에는 안 나감)
   return channel === 'MOBILE' ? { ...order, customerToken } : order;
@@ -566,6 +613,7 @@ export async function changeOrderStatus(id, status) {
     }
     await conn.query('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?', [status, new Date(), id]);
   });
+  invalidate('store'); // 쌓인 주문 수가 바뀜
   return getOrderById(id);
 }
 
@@ -603,6 +651,7 @@ export async function cancelOrderByCustomer(id, token) {
       id,
     ]);
   });
+  invalidate('store'); // 쌓인 주문 수가 바뀜
   return getOrderById(id);
 }
 
@@ -759,6 +808,7 @@ export async function refundOrder(id) {
       id,
     ]);
   });
+  invalidate('store'); // 쌓인 주문 수가 바뀜
   return getOrderById(id);
 }
 

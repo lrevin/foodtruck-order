@@ -340,7 +340,8 @@ a { color: inherit; }
 .check { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-size: 14px; font-weight: 600; }
 .check input { width: 18px; height: 18px; accent-color: var(--green); }
 
-.a-summary { display: grid; grid-template-columns: repeat(4, 1fr) 1.6fr; gap: 10px; margin-bottom: 16px; }
+.a-summary { display: grid; grid-template-columns: repeat(5, 1fr) 1.6fr; gap: 10px; margin-bottom: 16px; }
+.a-summary strong small { font-size: 14px; color: var(--muted); font-weight: 600; }
 .a-summary > div { background: #fff; border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; }
 .a-summary span { font-size: 12px; color: var(--muted); font-weight: 600; }
 .a-summary strong { font-size: 22px; font-variant-numeric: tabular-nums; }
@@ -416,6 +417,10 @@ a { color: inherit; }
 .menu-manage .input { margin-top: 0; padding: 9px 10px; font-size: 14px; }
 
 /* 바쁨 모드 */
+.busy-group { display: inline-flex; gap: 6px; }
+.busy-toggle small { font-size: 11px; opacity: 0.8; }
+.busy-toggle.lv1.on { background: var(--mustard); border-color: var(--mustard); color: var(--ink); }
+.busy-toggle.lv1.on .busy-dot { background: var(--ink); }
 .busy-toggle { display: inline-flex; align-items: center; gap: 6px; border: 1.5px solid rgba(255, 255, 255, 0.3); background: transparent; color: #e9e1d4; font-size: 13px; font-weight: 800; padding: 7px 12px; border-radius: 10px; }
 .busy-toggle:hover:not(:disabled) { border-color: #fff; color: #fff; }
 .busy-dot { width: 8px; height: 8px; border-radius: 50%; background: #8a8177; }
@@ -424,6 +429,15 @@ a { color: inherit; }
 @keyframes busyblink { 50% { opacity: 0.25; } }
 .a-busy-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #fdecea; color: #8f2a20; border-bottom: 2px solid var(--tomato); padding: 10px 20px; font-size: 14px; }
 .a-busy-banner span { flex: 1; min-width: 240px; }
+.a-busy-banner.lv1 { background: #fff6dd; color: #6b4e00; border-bottom-color: var(--mustard-deep); }
+.a-busy-banner.lv1 .busy-off-btn { color: #6b4e00; border-color: var(--mustard-deep); }
+.a-full-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #2b2520; color: #fff; padding: 10px 20px; font-size: 14px; }
+.a-full-banner b { color: #ffb0a8; }
+.a-full-banner span { flex: 1; min-width: 240px; color: #e9e1d4; }
+.onsite-warning { background: #fdecea; color: #8f2a20; font-size: 12px; font-weight: 600; border-radius: 8px; padding: 8px 10px; margin: 0 0 10px; }
+.c-full-banner { background: #2b2520; color: #fff; border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 4px; }
+.c-full-banner strong { font-size: 16px; }
+.c-full-banner span { font-size: 14px; color: #e9e1d4; }
 .busy-off-btn { background: #fff; color: var(--tomato); border: 1.5px solid var(--tomato); }
 .busy-box { max-width: 340px; }
 .busy-icon { font-size: 40px; line-height: 1; margin-bottom: 4px; }
@@ -431,6 +445,11 @@ a { color: inherit; }
 .busy-text b { color: var(--tomato); }
 .busy-actions { display: flex; gap: 8px; width: 100%; }
 .busy-actions .btn { flex: 1; padding: 12px 8px; }
+.guide-box { max-width: 340px; }
+.guide-list { text-align: left; margin: 10px 0 16px; padding-left: 18px; font-size: 14px; color: var(--ink-2); line-height: 1.6; display: flex; flex-direction: column; gap: 4px; }
+.guide-list b { color: var(--ink); }
+.pay-priority { font-size: 13px; color: #6b4e00; background: #fff6dd; border-radius: 10px; padding: 10px 12px; margin: 0 0 10px; }
+.wait-refund-note { margin-top: 8px; font-size: 12px; color: var(--muted); }
 .c-busy-note { background: #fdecea; color: #8f2a20; border-radius: 12px; padding: 10px 12px; font-size: 14px; font-weight: 600; margin: 12px 0 0; }
 
 /* 손님 주문 취소 */
@@ -574,7 +593,7 @@ a { color: inherit; }
 @media (max-width: 1100px) {
   .a-layout { grid-template-columns: 1fr; }
   .a-side { position: static; }
-  .a-summary { grid-template-columns: repeat(2, 1fr); }
+  .a-summary { grid-template-columns: repeat(3, 1fr); }
   .s-page.with-aside { grid-template-columns: 1fr; }
   .top-menus { position: static; }
 }

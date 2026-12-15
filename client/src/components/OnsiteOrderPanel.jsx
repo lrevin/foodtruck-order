@@ -12,7 +12,7 @@ function withEuro(word) {
 // 운영자 - 트럭 앞에서 말로 받은 주문(현장 주문)을 입력하는 패널
 //  결제 수단: 현금 / 카드 / 계좌이체 / 기타 중 하나를 고르면 '결제 완료'로 등록
 //            아래 '아직 안 받음'을 누르면 '미결제(나중에 결제)'로 등록
-export default function OnsiteOrderPanel({ menus, disabled, onSubmit }) {
+export default function OnsiteOrderPanel({ menus, disabled, onSubmit, warning = '' }) {
   const [cart, setCart] = useState({});
   const [payMethod, setPayMethod] = useState('CASH');
   const [memo, setMemo] = useState('');
@@ -74,6 +74,7 @@ export default function OnsiteOrderPanel({ menus, disabled, onSubmit }) {
   return (
     <section className="panel">
       <h2 className="panel-title">현장 주문 입력 <small>트럭 앞 구두 주문</small></h2>
+      {warning && <p className="onsite-warning">⚠️ {warning}</p>}
       <div className="onsite-grid">
         {menus.map((m) => (
           <button

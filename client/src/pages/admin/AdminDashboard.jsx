@@ -116,6 +116,11 @@ export default function AdminDashboard({ token, onLogout }) {
   const byStatus = useMemo(() => {
     const map = { RECEIVED: [], COOKING: [], READY: [], PICKED_UP: [], CANCELLED: [] };
     visibleOrders.forEach((o) => map[o.status]?.push(o));
+    // 주문판(접수됨·조리 중·준비 완료)에서는 현장 주문(T)을 모바일 주문(M)보다 위에,
+    // 같은 경로끼리는 먼저 들어온 주문(번호가 작은 주문)이 위
+    const onsiteFirst = (a, b) =>
+      (a.channel === 'ONSITE' ? 0 : 1) - (b.channel === 'ONSITE' ? 0 : 1) || a.orderNo - b.orderNo;
+    ['RECEIVED', 'COOKING', 'READY'].forEach((st) => map[st].sort(onsiteFirst));
     return map;
   }, [visibleOrders]);
 
@@ -183,18 +188,24 @@ export default function AdminDashboard({ token, onLogout }) {
       return true;
     });
 
-  // ----- 바쁨 모드 -----
-  const busyOn = Boolean(store?.busy?.on);
-  const toggleBusy = () =>
+  // ----- 바쁨 단계 (0 꺼짐 / 1 약간 바쁨 20분 / 2 많이 바쁨 40분) -----
+  const busyLevel = store?.busy?.level || 0;
+  // 같은 버튼을 한 번 더 누르면 꺼짐
+  const setBusy = (level) =>
     withBusy('busy', async () => {
-      const next = await api('/admin/busy', { method: 'POST', admin: true, body: { on: !busyOn } });
+      const next = await api('/admin/busy', { method: 'POST', admin: true, body: { level: busyLevel === level ? 0 : level } });
       setStore(next);
       showToast(
-        next.busy.on
-          ? '🔥 바쁨 모드 켜짐 · 모바일 손님에게 주문 전 20~30분 대기 안내가 떠요'
+        next.busy.level > 0
+          ? `🔥 ${next.busy.label} · 모바일 손님에게 주문 전 약 ${next.busy.minutes}분 대기 안내가 떠요`
           : '바쁨 모드 꺼짐 · 모바일 주문이 평소처럼 바로 접수돼요'
       );
     });
+
+  // 쌓인 주문 (접수됨 + 조리 중) → 기준 이상이면 모바일 주문 자동 마감
+  const maxPending = store?.orderLimit?.max || 20;
+  const pendingCount = byStatus.RECEIVED.length + byStatus.COOKING.length;
+  const ordersFull = pendingCount >= maxPending;
 
   // ----- 영업 시작 / 종료 -----
   const openBusiness = () =>
@@ -223,16 +234,28 @@ export default function AdminDashboard({ token, onLogout }) {
     <div className="a-app">
       <AdminHeader storeName={store?.name} isOpen={store ? isOpen : undefined} onLogout={onLogout}>
         {isOpen && (
-          <button
-            className={`busy-toggle ${busyOn ? 'on' : ''}`}
-            aria-pressed={busyOn}
-            disabled={busyIds.has('busy')}
-            onClick={toggleBusy}
-            title="켜 두면 모바일 손님이 주문 전에 '최소 20~30분 이상 걸릴 수 있어요' 안내를 보고 동의해야 주문돼요"
-          >
-            <span className="busy-dot" aria-hidden />
-            🔥 바쁨! {busyOn ? 'ON' : 'OFF'}
-          </button>
+          <div className="busy-group" role="group" aria-label="바쁨 단계">
+            <button
+              className={`busy-toggle lv1 ${busyLevel === 1 ? 'on' : ''}`}
+              aria-pressed={busyLevel === 1}
+              disabled={busyIds.has('busy')}
+              onClick={() => setBusy(1)}
+              title="모바일 손님이 주문 전에 '약 20분 정도 걸릴 수 있어요' 안내를 보고 동의해야 주문돼요. 한 번 더 누르면 꺼져요"
+            >
+              <span className="busy-dot" aria-hidden />
+              약간 바쁨 <small>20분</small>
+            </button>
+            <button
+              className={`busy-toggle lv2 ${busyLevel === 2 ? 'on' : ''}`}
+              aria-pressed={busyLevel === 2}
+              disabled={busyIds.has('busy')}
+              onClick={() => setBusy(2)}
+              title="모바일 손님이 주문 전에 '약 40분 정도 걸릴 수 있어요' 안내를 보고 동의해야 주문돼요. 한 번 더 누르면 꺼져요"
+            >
+              <span className="busy-dot" aria-hidden />
+              🔥 많이 바쁨 <small>40분</small>
+            </button>
+          </div>
         )}
         <button className="btn btn-ghost-light btn-sm" onClick={() => setShowQr(true)}>손님용 QR</button>
         {store && (isOpen ? (
@@ -246,11 +269,23 @@ export default function AdminDashboard({ token, onLogout }) {
         ))}
       </AdminHeader>
 
-      {isOpen && busyOn && (
-        <div className="a-busy-banner" role="status">
-          <b>🔥 바쁨 모드 켜짐</b>
-          <span>모바일 손님은 주문 직전에 &quot;최소 20~30분 이상 걸릴 수 있어요&quot; 안내를 보고 동의해야 주문할 수 있어요.</span>
-          <button className="btn btn-sm busy-off-btn" disabled={busyIds.has('busy')} onClick={toggleBusy}>바쁨 모드 끄기</button>
+      {isOpen && busyLevel > 0 && (
+        <div className={`a-busy-banner lv${busyLevel}`} role="status">
+          <b>{busyLevel === 2 ? '🔥 많이 바쁨' : '약간 바쁨'} 켜짐</b>
+          <span>
+            모바일 손님은 주문 직전에 &quot;조리까지 약 {store.busy.minutes}분 정도 걸릴 수 있어요&quot; 안내를 보고 동의해야 주문할 수 있어요.
+          </span>
+          <button className="btn btn-sm busy-off-btn" disabled={busyIds.has('busy')} onClick={() => setBusy(busyLevel)}>
+            바쁨 모드 끄기
+          </button>
+        </div>
+      )}
+      {isOpen && ordersFull && (
+        <div className="a-full-banner" role="status">
+          <b>⛔ 모바일 주문 자동 마감 중</b>
+          <span>
+            접수·조리 중인 주문이 {pendingCount}건이에요 (기준 {maxPending}건). 조리를 마쳐서 {maxPending}건 아래로 내려가면 자동으로 다시 열려요. 현장 주문은 입력할 수 있어요.
+          </span>
         </div>
       )}
 
@@ -258,7 +293,12 @@ export default function AdminDashboard({ token, onLogout }) {
 
       <div className="a-layout">
         <aside className="a-side">
-          <OnsiteOrderPanel menus={menus} disabled={!isOpen} onSubmit={createOnsite} />
+          <OnsiteOrderPanel
+            menus={menus}
+            disabled={!isOpen}
+            onSubmit={createOnsite}
+            warning={ordersFull ? `쌓인 주문이 ${pendingCount}건이라 모바일 주문은 마감됐어요. 현장 주문은 받을 수 있어요.` : ''}
+          />
           <Link className="a-side-link" to="/admin/menus">품절·메뉴 수정은 <b>메뉴 관리</b>에서 →</Link>
         </aside>
 
@@ -282,6 +322,10 @@ export default function AdminDashboard({ token, onLogout }) {
           ) : (
             <>
               <div className="a-summary">
+                <div className={ordersFull ? 'warn' : ''}>
+                  <span>쌓인 주문 (접수+조리)</span>
+                  <strong>{pendingCount}<small> / {maxPending}</small></strong>
+                </div>
                 <div><span>접수 대기</span><strong>{byStatus.RECEIVED.length}</strong></div>
                 <div><span>조리 중</span><strong>{byStatus.COOKING.length}</strong></div>
                 <div><span>픽업 대기</span><strong>{byStatus.READY.length}</strong></div>

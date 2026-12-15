@@ -9,7 +9,26 @@ export default function MenuOrderPage() {
   const navigate = useNavigate();
   const [moving, setMoving] = useState(false);
 
+  // 처음 들어온 손님에게 "현장 주문 우선" 안내 (확인하면 그날은 다시 안 띄움)
+  const todayKey = `foodtruck_onboarding_${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' })}`;
+  const [showGuide, setShowGuide] = useState(() => {
+    try {
+      return localStorage.getItem(todayKey) !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const closeGuide = () => {
+    setShowGuide(false);
+    try {
+      localStorage.setItem(todayKey, '1');
+    } catch {
+      // 무시
+    }
+  };
+
   const isOpen = Boolean(store?.isOpen);
+  const ordersFull = Boolean(store?.orderLimit?.full); // 주문이 너무 많이 쌓여 잠시 마감
   const { items, totalQty, totalAmount, changeQty } = cart;
 
   // 장바구니에 담긴 게 있을 때만, 화면이 켜져 있을 때 30초마다 품절·영업 상태 확인
@@ -20,6 +39,15 @@ export default function MenuOrderPage() {
     }, 30000);
     return () => clearInterval(timer);
   }, [totalQty > 0, reloadIfStale]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 주문이 마감된 동안에는 20초마다 다시 열렸는지 확인
+  useEffect(() => {
+    if (!ordersFull) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') reloadIfStale(15000);
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [ordersFull, reloadIfStale]);
 
   const add = (menuId, diff) => {
     if (diff > 0) reloadIfStale(10000); // 담을 때 오래된 정보면 최신으로
@@ -45,6 +73,28 @@ export default function MenuOrderPage() {
 
   return (
     <>
+      {showGuide && isOpen && (
+        <div className="pay-overlay" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+          <div className="pay-overlay-box guide-box">
+            <div className="busy-icon" aria-hidden>🚚</div>
+            <strong id="guide-title">주문 전에 꼭 확인해 주세요</strong>
+            <ul className="guide-list">
+              <li><b>트럭 앞 현장 주문을 먼저</b> 조리해요.</li>
+              <li>그래서 <b>모바일 주문은 더 기다릴 수 있어요.</b></li>
+              <li>준비가 끝나면 주문 상태 화면에서 알려 드려요. 주문번호를 기억해 주세요.</li>
+            </ul>
+            <button className="btn btn-accent btn-lg btn-block" onClick={closeGuide}>확인했어요</button>
+          </div>
+        </div>
+      )}
+
+      {isOpen && ordersFull && (
+        <div className="c-full-banner" role="status">
+          <strong>⏳ 지금은 잠시 주문을 받지 않아요</strong>
+          <span>주문이 많이 밀려 있어요. 조금만 기다리면 자동으로 다시 열려요. (트럭에서 직접 주문은 가능해요)</span>
+        </div>
+      )}
+
       {!isOpen && (
         <div className="c-closed-banner">
           <strong>지금은 영업 준비 중이에요</strong>
@@ -95,8 +145,8 @@ export default function MenuOrderPage() {
             <span>{totalQty}개 담음</span>
             <strong>{won(totalAmount)}</strong>
           </div>
-          <button className="btn btn-accent btn-lg" disabled={!isOpen || moving} onClick={goCheckout}>
-            {moving ? '확인 중…' : '주문하기'}
+          <button className="btn btn-accent btn-lg" disabled={!isOpen || ordersFull || moving} onClick={goCheckout}>
+            {moving ? '확인 중…' : ordersFull ? '잠시 주문 마감' : '주문하기'}
           </button>
         </div>
       )}
