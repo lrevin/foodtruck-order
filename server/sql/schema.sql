@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS business_days (
 --             CANCELLED(취소)
 --   payment_method : CARD / KAKAOPAY / TOSSPAY / NAVERPAY (모바일 테스트 결제)
 --                    ONSITE (모바일 주문 후 트럭에서 결제) / COUNTER (현장 주문을 운영자가 입력)
+--   refunded_at    : 환불한 시각 (환불 안 했으면 NULL). 환불된 주문은 매출에서 빠짐
 CREATE TABLE IF NOT EXISTS orders (
   id               BIGINT AUTO_INCREMENT PRIMARY KEY,
   business_day_id  INT          NOT NULL,
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS orders (
   status           VARCHAR(12)  NOT NULL DEFAULT 'RECEIVED',
   is_paid          TINYINT(1)   NOT NULL DEFAULT 0,
   payment_method   VARCHAR(20)  NOT NULL DEFAULT '',
+  refunded_at      DATETIME(3)  NULL,
   total_amount     INT          NOT NULL,
   memo             VARCHAR(100) NOT NULL DEFAULT '',
   created_at       DATETIME(3)  NOT NULL,
@@ -64,4 +66,14 @@ CREATE TABLE IF NOT EXISTS order_items (
   KEY idx_order_items_order (order_id),
   CONSTRAINT fk_items_order FOREIGN KEY (order_id) REFERENCES orders(id),
   CONSTRAINT fk_items_menu  FOREIGN KEY (menu_id)  REFERENCES menus(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 메뉴 사진 (운영자가 올린 사진을 DB에 그대로 저장 → 서버를 바꿔도 사진이 남음)
+--   사진은 브라우저에서 정사각형 480x480 JPEG로 줄여서 올라옴 (보통 50~100KB)
+CREATE TABLE IF NOT EXISTS menu_images (
+  menu_id     INT          PRIMARY KEY,
+  mime        VARCHAR(30)  NOT NULL,
+  data        MEDIUMBLOB   NOT NULL,
+  updated_at  DATETIME(3)  NOT NULL,
+  CONSTRAINT fk_menu_images_menu FOREIGN KEY (menu_id) REFERENCES menus(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

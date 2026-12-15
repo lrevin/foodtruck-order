@@ -1,11 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
-import { won } from '../lib/format.js';
+import { COUNTER_PAYMENTS, PAYMENT_LABEL, won } from '../lib/format.js';
 import MenuThumb from './MenuThumb.jsx';
 
+// '현금으로' / '카드로' 처럼 받침에 맞는 조사 붙이기
+function withEuro(word) {
+  const code = word.charCodeAt(word.length - 1) - 0xac00;
+  const hasBatchim = code >= 0 && code <= 11171 && code % 28 !== 0 && code % 28 !== 8; // ㄹ받침은 '로'
+  return `${word}${hasBatchim ? '으로' : '로'}`;
+}
+
 // 운영자 - 트럭 앞에서 말로 받은 주문(현장 주문)을 입력하는 패널
+//  결제 수단: 현금 / 카드 / 계좌이체 / 기타 중 하나를 고르면 '결제 완료'로 등록
+//            아래 '아직 안 받음'을 누르면 '미결제(나중에 결제)'로 등록
 export default function OnsiteOrderPanel({ menus, disabled, onSubmit }) {
   const [cart, setCart] = useState({});
-  const [isPaid, setIsPaid] = useState(true);
+  const [payMethod, setPayMethod] = useState('CASH');
   const [memo, setMemo] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -14,9 +23,10 @@ export default function OnsiteOrderPanel({ menus, disabled, onSubmit }) {
     setCart((prev) => {
       const next = { ...prev };
       let changed = false;
-      menus.forEach((m) => {
-        if (m.isSoldOut && next[m.id]) {
-          delete next[m.id];
+      Object.keys(next).forEach((id) => {
+        const menu = menus.find((m) => m.id === Number(id));
+        if (!menu || menu.isSoldOut) {
+          delete next[id];
           changed = true;
         }
       });
@@ -44,15 +54,21 @@ export default function OnsiteOrderPanel({ menus, disabled, onSubmit }) {
     setSubmitting(true);
     const ok = await onSubmit({
       items: lines.map((l) => ({ menuId: l.menu.id, quantity: l.quantity })),
-      isPaid,
+      paymentMethod: payMethod, // null 이면 미결제
       memo,
     });
     setSubmitting(false);
     if (ok) {
       setCart({});
       setMemo('');
-      setIsPaid(true);
+      setPayMethod('CASH');
     }
+  };
+
+  const submitLabel = () => {
+    if (disabled) return '영업 시작 후 입력 가능';
+    if (submitting) return '등록 중…';
+    return `현장 주문 등록 · ${won(total)}${payMethod ? ` · ${PAYMENT_LABEL[payMethod]}` : ' · 미결제'}`;
   };
 
   return (
@@ -98,16 +114,47 @@ export default function OnsiteOrderPanel({ menus, disabled, onSubmit }) {
         onChange={(e) => setMemo(e.target.value)}
         disabled={disabled}
       />
-      <label className="check">
-        <input type="checkbox" checked={isPaid} onChange={(e) => setIsPaid(e.target.checked)} />
-        <span>결제 받음 (현금/카드)</span>
-      </label>
+
+      <div className="paymethod">
+        <span className="paymethod-label">결제 수단</span>
+        <div className="paymethod-grid" role="radiogroup" aria-label="결제 수단">
+          {COUNTER_PAYMENTS.map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              role="radio"
+              aria-checked={payMethod === p.key}
+              className={`paymethod-btn ${payMethod === p.key ? 'selected' : ''}`}
+              disabled={disabled}
+              onClick={() => setPayMethod(p.key)}
+            >
+              <span aria-hidden>{p.icon}</span>
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className={`paymethod-later ${payMethod ? '' : 'selected'}`}
+          aria-pressed={!payMethod}
+          disabled={disabled}
+          onClick={() => setPayMethod(null)}
+        >
+          아직 안 받음 (미결제)
+        </button>
+        <small className={`paymethod-hint ${payMethod ? '' : 'unpaid'}`}>
+          {payMethod
+            ? `${withEuro(PAYMENT_LABEL[payMethod])} 받은 걸로 '결제 완료' 등록돼요.`
+            : '미결제로 등록돼요. 돈을 받으면 주문 카드에서 결제 확인을 눌러 주세요.'}
+        </small>
+      </div>
+
       <button
         className="btn btn-dark btn-lg btn-block"
         disabled={disabled || lines.length === 0 || submitting}
         onClick={submit}
       >
-        {disabled ? '영업 시작 후 입력 가능' : submitting ? '등록 중…' : `현장 주문 등록 · ${won(total)}`}
+        {submitLabel()}
       </button>
     </section>
   );

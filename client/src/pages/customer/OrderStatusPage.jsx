@@ -112,7 +112,9 @@ export default function OrderStatusPage() {
         <span className="c-ticket-time">{timeText(order.createdAt)} 주문</span>
       </div>
 
-      <p className={`c-status-msg status-${order.status}`}>{MESSAGE[order.status]}</p>
+      <p className={`c-status-msg status-${order.status}`}>
+        {order.refundedAt ? '결제가 환불되었어요. 궁금한 점은 트럭에 문의해 주세요.' : MESSAGE[order.status]}
+      </p>
 
       {!cancelled && (
         <ol className="c-steps">
@@ -135,7 +137,9 @@ export default function OrderStatusPage() {
         </div>
         <div className="c-status-row">
           <span>결제</span>
-          {order.isPaid ? (
+          {order.refundedAt ? (
+            <strong className="paid-no">환불 완료</strong>
+          ) : order.isPaid ? (
             <strong className="paid-yes">
               결제 완료
               {PAYMENT_LABEL[order.paymentMethod] && order.paymentMethod !== 'COUNTER'

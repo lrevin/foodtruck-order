@@ -26,8 +26,10 @@ const TRANSITIONS = {
 // 결제 수단
 //  모바일: CARD / KAKAOPAY / TOSSPAY / NAVERPAY = 온라인 결제(지금은 테스트 결제, 바로 승인)
 //          ONSITE = 주문만 하고 트럭에서 결제
-//  현장 주문: COUNTER = 운영자가 트럭에서 직접 결제 받음
+//  트럭에서 직접 받은 결제: CASH(현금) / COUNTER_CARD(카드) / TRANSFER(계좌이체) / ETC(기타)
+//          (예전 버전에서 '결제 받음'으로 입력한 현장 주문은 COUNTER 로 남아 있음)
 export const ONLINE_PAYMENT_METHODS = ['CARD', 'KAKAOPAY', 'TOSSPAY', 'NAVERPAY'];
+export const COUNTER_PAYMENT_METHODS = ['CASH', 'COUNTER_CARD', 'TRANSFER', 'ETC'];
 const MOBILE_PAYMENT_METHODS = [...ONLINE_PAYMENT_METHODS, 'ONSITE'];
 
 // 테스트 결제 사용 여부 (server/.env 에 MOCK_PAYMENT=false 를 넣으면 온라인 결제 버튼이 사라지고 현장 결제만 남음)
@@ -199,16 +201,57 @@ function validateMenuFields(input, { required }) {
 
 const MAX_MENUS = 20;
 
-// 메뉴 추가 (맨 뒤에 붙음)
+// ---------- 메뉴 사진 ----------
+// 브라우저가 보내는 'data:image/jpeg;base64,....' 를 검사해서 실제 이미지인지 확인
+const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
+const IMAGE_SIGNATURES = {
+  'image/jpeg': (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/png': (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  'image/webp': (b) => b.subarray(0, 4).toString('ascii') === 'RIFF' && b.subarray(8, 12).toString('ascii') === 'WEBP',
+};
+
+function parseImage(dataUrl) {
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(typeof dataUrl === 'string' ? dataUrl : '');
+  if (!m) throw new HttpError(400, '사진 형식이 올바르지 않아요. (JPG · PNG · WEBP)');
+  const mime = m[1];
+  const data = Buffer.from(m[2], 'base64');
+  if (data.length === 0) throw new HttpError(400, '사진이 비어 있어요.');
+  if (data.length > MAX_IMAGE_BYTES) throw new HttpError(400, '사진 용량이 너무 커요. (최대 1.5MB)');
+  if (!IMAGE_SIGNATURES[mime](data)) throw new HttpError(400, '사진 파일이 손상되었거나 이미지가 아니에요.');
+  return { mime, data };
+}
+
+async function saveMenuImage(conn, menuId, image) {
+  const now = new Date();
+  await conn.query(
+    `INSERT INTO menu_images (menu_id, mime, data, updated_at) VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE mime = VALUES(mime), data = VALUES(data), updated_at = VALUES(updated_at)`,
+    [menuId, image.mime, image.data, now]
+  );
+  // ?v= 뒤 숫자가 바뀌면 브라우저가 예전 사진 대신 새 사진을 받아 감
+  await conn.query('UPDATE menus SET image_url = ? WHERE id = ?', [`/api/menus/${menuId}/image?v=${now.getTime()}`, menuId]);
+}
+
+export async function getMenuImage(menuId) {
+  const [rows] = await pool.query('SELECT mime, data, updated_at FROM menu_images WHERE menu_id = ?', [menuId]);
+  if (rows.length === 0) throw new HttpError(404, '사진이 없어요.');
+  return rows[0];
+}
+
+// 메뉴 추가 (맨 뒤에 붙음) - input.image 에 사진(data URL)을 넣으면 사진도 같이 저장
 export async function createMenu(input = {}) {
   const fields = validateMenuFields(input, { required: true });
+  const image = input.image ? parseImage(input.image) : null;
   const [[{ cnt }]] = await pool.query('SELECT COUNT(*) AS cnt FROM menus WHERE is_deleted = 0');
   if (Number(cnt) >= MAX_MENUS) throw new HttpError(409, `메뉴는 최대 ${MAX_MENUS}개까지 등록할 수 있어요.`);
-  await pool.query(
-    `INSERT INTO menus (name, price, description, emoji, sort_order)
-     SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1 FROM menus`,
-    [fields.name, fields.price, fields.description ?? '', fields.emoji || '🍽️']
-  );
+  await withTransaction(async (conn) => {
+    const [ins] = await conn.query(
+      `INSERT INTO menus (name, price, description, emoji, sort_order)
+       SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1 FROM menus`,
+      [fields.name, fields.price, fields.description ?? '', fields.emoji || '🍽️']
+    );
+    if (image) await saveMenuImage(conn, ins.insertId, image);
+  });
   invalidate('menus');
   return listMenus();
 }
@@ -233,23 +276,31 @@ export async function updateMenu(id, patch = {}) {
     values.push(patch.isSoldOut ? 1 : 0);
   }
   const fields = validateMenuFields(patch, { required: false });
-  for (const [key, column] of [
-    ['name', 'name'],
-    ['price', 'price'],
-    ['description', 'description'],
-    ['emoji', 'emoji'],
-  ]) {
+  for (const key of ['name', 'price', 'description', 'emoji']) {
     if (key in fields) {
-      sets.push(`${column} = ?`);
+      sets.push(`${key} = ?`);
       values.push(fields[key]);
     }
   }
-  if (sets.length === 0) throw new HttpError(400, '바꿀 내용이 없어요.');
+  const image = patch.image ? parseImage(patch.image) : null; // 새 사진
+  const removeImage = patch.removeImage === true; // 사진 빼기 → 이모지로 표시
+  if (sets.length === 0 && !image && !removeImage) throw new HttpError(400, '바꿀 내용이 없어요.');
 
-  // 품절로 바꾸는 순간, 진행 중인 주문 트랜잭션이 끝날 때까지 기다렸다가 반영됨 (동시성 안전)
-  const [result] = await pool.query(`UPDATE menus SET ${sets.join(', ')} WHERE id = ? AND is_deleted = 0`, [...values, id]);
-  invalidate('menus');
-  if (result.affectedRows === 0) throw new HttpError(404, '메뉴를 찾을 수 없어요.');
+  try {
+    await withTransaction(async (conn) => {
+      // 메뉴 행을 잠금 (품절로 바꾸는 순간 진행 중인 주문 트랜잭션이 끝날 때까지 기다렸다가 반영됨)
+      const [rows] = await conn.query('SELECT id FROM menus WHERE id = ? AND is_deleted = 0 FOR UPDATE', [id]);
+      if (rows.length === 0) throw new HttpError(404, '메뉴를 찾을 수 없어요.');
+      if (sets.length > 0) await conn.query(`UPDATE menus SET ${sets.join(', ')} WHERE id = ?`, [...values, id]);
+      if (image) await saveMenuImage(conn, id, image);
+      else if (removeImage) {
+        await conn.query('DELETE FROM menu_images WHERE menu_id = ?', [id]);
+        await conn.query("UPDATE menus SET image_url = '' WHERE id = ?", [id]);
+      }
+    });
+  } finally {
+    invalidate('menus');
+  }
   return listMenus();
 }
 
@@ -264,6 +315,7 @@ function mapOrder(row, items) {
     status: row.status,
     isPaid: row.is_paid === 1,
     paymentMethod: row.payment_method || '',
+    refundedAt: row.refunded_at || null,
     totalAmount: row.total_amount,
     memo: row.memo,
     createdAt: row.created_at,
@@ -351,8 +403,18 @@ export async function createOrder({ channel, items, isPaid = false, memo = '', p
     // (나중에 PG사를 연결하면 이 자리에서 PG 결제 승인 결과를 확인하면 됨)
     paid = ONLINE_PAYMENT_METHODS.includes(method);
   } else {
-    method = 'COUNTER';
-    paid = Boolean(isPaid);
+    // 현장 주문: 결제 수단을 고르면 결제 완료, 안 고르면 미결제(나중에 결제)
+    if (paymentMethod) {
+      if (!COUNTER_PAYMENT_METHODS.includes(paymentMethod)) throw new HttpError(400, '결제 수단이 올바르지 않아요.');
+      method = paymentMethod;
+      paid = true;
+    } else if (paymentMethod === undefined && isPaid) {
+      method = 'COUNTER'; // 예전 방식(결제 받음 체크) 요청과 호환
+      paid = true;
+    } else {
+      method = '';
+      paid = false;
+    }
   }
   const cleanMemo = typeof memo === 'string' ? memo.trim().slice(0, 100) : '';
 
@@ -449,6 +511,7 @@ async function lockOrderForEdit(conn, id) {
   const row = rows[0];
   if (!row) throw new HttpError(404, '주문을 찾을 수 없어요.');
   if (row.day_open !== 1) throw new HttpError(409, '영업이 종료된 날의 주문은 바꿀 수 없어요.');
+  if (row.refunded_at) throw new HttpError(409, '환불된 주문은 바꿀 수 없어요.');
   return row;
 }
 
@@ -468,12 +531,25 @@ export async function changeOrderStatus(id, status) {
   return getOrderById(id);
 }
 
-export async function setOrderPaid(id, isPaid) {
+// 결제 확인 / 결제 취소
+//  isPaid=true 일 때 paymentMethod(현금·카드·계좌이체·기타)를 같이 보내면 결제 수단도 기록
+export async function setOrderPaid(id, isPaid, paymentMethod) {
   if (typeof isPaid !== 'boolean') throw new HttpError(400, '결제 값이 올바르지 않아요.');
+  if (paymentMethod !== undefined && paymentMethod !== null && !COUNTER_PAYMENT_METHODS.includes(paymentMethod)) {
+    throw new HttpError(400, '결제 수단이 올바르지 않아요.');
+  }
   await withTransaction(async (conn) => {
-    await lockOrderForEdit(conn, id);
-    await conn.query('UPDATE orders SET is_paid = ?, updated_at = ? WHERE id = ?', [
+    const row = await lockOrderForEdit(conn, id);
+    let method = row.payment_method;
+    if (isPaid && paymentMethod) {
+      method = paymentMethod;
+    } else if (!isPaid && (COUNTER_PAYMENT_METHODS.includes(method) || method === 'COUNTER')) {
+      // 트럭에서 받은 결제를 취소하면 원래 상태로 (모바일: 트럭에서 결제 / 현장: 미정)
+      method = row.channel === 'MOBILE' ? 'ONSITE' : '';
+    }
+    await conn.query('UPDATE orders SET is_paid = ?, payment_method = ?, updated_at = ? WHERE id = ?', [
       isPaid ? 1 : 0,
+      method,
       new Date(),
       id,
     ]);
@@ -492,7 +568,7 @@ export async function getSalesReport(dayId) {
             SUM(oi.quantity * oi.unit_price) AS amount
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-      WHERE o.business_day_id = ? AND o.status <> 'CANCELLED'
+      WHERE o.business_day_id = ? AND o.status <> 'CANCELLED' AND o.refunded_at IS NULL
       GROUP BY oi.menu_id`,
     [day.id]
   );
@@ -523,12 +599,17 @@ export async function getSalesReport(dayId) {
             COALESCE(SUM(is_paid = 0), 0)                                AS unpaid_orders,
             COALESCE(SUM(CASE WHEN is_paid = 0 THEN total_amount END), 0) AS unpaid_amount
        FROM orders
-      WHERE business_day_id = ? AND status <> 'CANCELLED'`,
+      WHERE business_day_id = ? AND status <> 'CANCELLED' AND refunded_at IS NULL`,
     [day.id]
   );
   const [[cancel]] = await pool.query(
     `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS amount
-       FROM orders WHERE business_day_id = ? AND status = 'CANCELLED'`,
+       FROM orders WHERE business_day_id = ? AND status = 'CANCELLED' AND refunded_at IS NULL`,
+    [day.id]
+  );
+  const [[refund]] = await pool.query(
+    `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS amount
+       FROM orders WHERE business_day_id = ? AND refunded_at IS NOT NULL`,
     [day.id]
   );
 
@@ -547,6 +628,8 @@ export async function getSalesReport(dayId) {
       unpaidAmount: toNumber(sum.unpaid_amount),
       cancelledOrders: toNumber(cancel.cnt),
       cancelledAmount: toNumber(cancel.amount),
+      refundedOrders: toNumber(refund.cnt),
+      refundedAmount: toNumber(refund.amount),
     },
   };
 }
@@ -564,6 +647,86 @@ function kstDateString(daysAgo = 0) {
 function kstDayStart(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d) - KST_OFFSET_MS);
+}
+
+// 최근 7일(오늘 포함) 범위
+function recentWeekRange() {
+  const today = kstDateString(0);
+  const oldest = kstDateString(RECEIPT_DAYS - 1);
+  return { today, oldest, from: kstDayStart(oldest), to: new Date(kstDayStart(today).getTime() + 86400000) };
+}
+
+/**
+ * 환불 (전액)
+ *  - 결제 완료된 주문만 환불할 수 있음 (미결제 주문은 '취소'로 처리)
+ *  - 최근 7일 안의 주문만 (영업이 끝난 날의 주문도 가능)
+ *  - 아직 수령 전(접수됨·조리 중·준비 완료)이면 주문도 같이 취소됨
+ *  - 환불된 주문은 매출에서 빠지고, 결산에 '환불'로 따로 표시됨
+ *  - 지금은 테스트 결제라 실제 돈은 오가지 않음. 현장 결제는 돈을 직접 돌려줘야 함
+ *    (나중에 PG사를 붙이면 이 자리에서 PG 환불 API를 부르면 됨)
+ */
+export async function refundOrder(id) {
+  const { from } = recentWeekRange();
+  await withTransaction(async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM orders WHERE id = ? FOR UPDATE', [id]);
+    const row = rows[0];
+    if (!row) throw new HttpError(404, '주문을 찾을 수 없어요.');
+    if (row.refunded_at) throw new HttpError(409, '이미 환불된 주문이에요.');
+    if (row.is_paid !== 1) throw new HttpError(409, '결제가 안 된 주문은 환불할 수 없어요. 주문 관리에서 취소해 주세요.');
+    if (row.status === 'CANCELLED') throw new HttpError(409, '취소된 주문은 환불할 수 없어요.');
+    if (row.created_at < from) throw new HttpError(409, `환불은 최근 ${RECEIPT_DAYS}일 안의 주문만 할 수 있어요.`);
+    const now = new Date();
+    const nextStatus = ['RECEIVED', 'COOKING', 'READY'].includes(row.status) ? 'CANCELLED' : row.status;
+    await conn.query('UPDATE orders SET refunded_at = ?, status = ?, updated_at = ? WHERE id = ?', [
+      now,
+      nextStatus,
+      now,
+      id,
+    ]);
+  });
+  return getOrderById(id);
+}
+
+/**
+ * 최근 7일 동안 많이 팔린 메뉴 순위 (판매 수량 순, 같으면 매출 순)
+ *  취소·환불된 주문은 빼고 계산, 삭제된 메뉴도 팔린 적이 있으면 포함
+ */
+export async function getTopMenus() {
+  const { today, oldest, from, to } = recentWeekRange();
+  const [rows] = await pool.query(
+    `SELECT oi.menu_id,
+            SUM(oi.quantity)                 AS qty,
+            SUM(oi.quantity * oi.unit_price) AS amount,
+            COUNT(DISTINCT o.id)             AS orders
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+      WHERE o.created_at >= ? AND o.created_at < ?
+        AND o.status <> 'CANCELLED' AND o.refunded_at IS NULL
+      GROUP BY oi.menu_id
+      ORDER BY qty DESC, amount DESC`,
+    [from, to]
+  );
+  const [menuRows] = rows.length
+    ? await pool.query('SELECT * FROM menus WHERE id IN (?)', [rows.map((r) => r.menu_id)])
+    : [[]];
+  const menuById = new Map(menuRows.map((m) => [m.id, m]));
+  return {
+    range: { oldest, today },
+    items: rows.map((r, i) => {
+      const m = menuById.get(r.menu_id);
+      return {
+        rank: i + 1,
+        menuId: r.menu_id,
+        name: m?.name ?? '알 수 없는 메뉴',
+        emoji: m?.emoji ?? '',
+        imageUrl: m?.image_url ?? '',
+        isDeleted: m ? m.is_deleted === 1 : true,
+        quantity: toNumber(r.qty),
+        amount: toNumber(r.amount),
+        orders: toNumber(r.orders),
+      };
+    }),
+  };
 }
 
 /**
@@ -592,14 +755,15 @@ export async function listReceipts(date) {
     [from, to]
   );
   const orders = await withItems(rows);
-  const valid = orders.filter((o) => o.status !== 'CANCELLED');
+  const valid = orders.filter((o) => o.status !== 'CANCELLED' && !o.refundedAt);
   return {
     range: { date: date || 'week', today, oldest },
     orders,
     summary: {
       count: valid.length,
       amount: valid.reduce((s, o) => s + o.totalAmount, 0),
-      cancelled: orders.length - valid.length,
+      cancelled: orders.filter((o) => o.status === 'CANCELLED' && !o.refundedAt).length,
+      refunded: orders.filter((o) => o.refundedAt).length,
     },
   };
 }

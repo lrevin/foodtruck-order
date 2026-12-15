@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import AdminHeader from '../../components/AdminHeader.jsx';
 import MenuThumb from '../../components/MenuThumb.jsx';
 import ReceiptsView from '../../components/ReceiptsView.jsx';
+import TopMenus from '../../components/TopMenus.jsx';
 import { api } from '../../lib/api.js';
 import { dateText, timeText, won } from '../../lib/format.js';
 
@@ -56,7 +57,8 @@ export default function SalesReportPage({ onLogout }) {
         </button>
       </AdminHeader>
 
-      <div className="s-page">
+      <div className={`s-page ${view === 'summary' ? 'with-aside' : ''}`}>
+        <div className="s-main">
         <div className="s-top">
           <div>
             <div className="s-title-row">
@@ -72,8 +74,8 @@ export default function SalesReportPage({ onLogout }) {
             </div>
             <p className="s-sub">
               {view === 'summary'
-                ? '취소된 주문은 빼고 계산해요.'
-                : '주문이 들어온 시각 순서예요. 최근 7일까지 볼 수 있어요. 줄을 누르면 영수증이 보여요.'}
+                ? '취소·환불된 주문은 빼고 계산해요.'
+                : '최근 7일까지 볼 수 있어요. 줄을 누르면 영수증이 보이고, 거기서 환불할 수 있어요.'}
             </p>
           </div>
           {view === 'summary' && days && days.length > 0 && (
@@ -127,9 +129,12 @@ export default function SalesReportPage({ onLogout }) {
                 <small>모바일 {report.totals.mobileOrders} · 현장 {report.totals.onsiteOrders}</small>
               </div>
               <div className="s-kpi">
-                <span>취소</span>
-                <strong>{report.totals.cancelledOrders}건</strong>
-                <small>{won(report.totals.cancelledAmount)}</small>
+                <span>취소 · 환불</span>
+                <strong>{report.totals.cancelledOrders + report.totals.refundedOrders}건</strong>
+                <small>
+                  취소 {report.totals.cancelledOrders}건 · 환불 {report.totals.refundedOrders}건
+                  {report.totals.refundedOrders > 0 && ` (${won(report.totals.refundedAmount)})`}
+                </small>
               </div>
             </div>
 
@@ -200,6 +205,8 @@ export default function SalesReportPage({ onLogout }) {
         )}
         </>
         )}
+        </div>
+        {view === 'summary' && <TopMenus />}
       </div>
     </div>
   );

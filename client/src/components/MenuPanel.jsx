@@ -1,18 +1,67 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { won } from '../lib/format.js';
+import { fileToMenuImage } from '../lib/image.js';
 import MenuThumb from './MenuThumb.jsx';
 
-const EMPTY_FORM = { emoji: '🍽️', name: '', price: '', description: '' };
+// 폼 상태
+//  preview : 화면에 보여 줄 사진 주소 (기존 사진 주소 또는 새로 고른 사진)
+//  image   : 새로 고른 사진 (서버로 보냄), 안 바꾸면 null
+//  removeImage : 기존 사진을 뺄지
+const EMPTY_FORM = { name: '', price: '', description: '', preview: '', image: null, removeImage: false };
+
+// 사진 고르기 칸
+function ImagePicker({ form, setForm, fallbackEmoji }) {
+  const inputRef = useRef(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const pick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // 같은 사진을 다시 골라도 동작하도록
+    if (!file) return;
+    setLoading(true);
+    setError('');
+    try {
+      const dataUrl = await fileToMenuImage(file);
+      setForm((f) => ({ ...f, image: dataUrl, preview: dataUrl, removeImage: false }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const remove = () => setForm((f) => ({ ...f, image: null, preview: '', removeImage: true }));
+
+  return (
+    <div className="img-picker">
+      <div className="img-picker-preview">
+        {form.preview ? <img src={form.preview} alt="메뉴 사진 미리보기" /> : <span>{fallbackEmoji || '📷'}</span>}
+      </div>
+      <div className="img-picker-side">
+        <span className="img-picker-label">메뉴 사진</span>
+        <div className="img-picker-buttons">
+          <button type="button" className="btn btn-dark btn-sm" disabled={loading} onClick={() => inputRef.current?.click()}>
+            {loading ? '사진 준비 중…' : form.preview ? '사진 바꾸기' : '사진 올리기'}
+          </button>
+          {form.preview && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={remove}>사진 빼기</button>
+          )}
+        </div>
+        <small>가운데를 기준으로 정사각형으로 잘려요. 사진이 없으면 그림 문자로 보여요.</small>
+        {error && <small className="form-error">{error}</small>}
+      </div>
+      <input ref={inputRef} type="file" accept="image/*" hidden onChange={pick} />
+    </div>
+  );
+}
 
 // 메뉴 입력 칸 (추가·수정 공통)
-function MenuForm({ form, setForm, onCancel, onSubmit, submitLabel, busy }) {
+function MenuForm({ form, setForm, onCancel, onSubmit, submitLabel, busy, fallbackEmoji }) {
   return (
     <div className="menu-form">
+      <ImagePicker form={form} setForm={setForm} fallbackEmoji={fallbackEmoji} />
       <div className="menu-form-grid">
-        <label className="mf-field mf-emoji">
-          <span>이모지</span>
-          <input className="input" value={form.emoji} maxLength={4} onChange={(e) => setForm({ ...form, emoji: e.target.value })} />
-        </label>
         <label className="mf-field mf-name">
           <span>메뉴 이름</span>
           <input className="input" value={form.name} maxLength={30} placeholder="예) 아이스티" onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -28,7 +77,7 @@ function MenuForm({ form, setForm, onCancel, onSubmit, submitLabel, busy }) {
       </div>
       <div className="menu-form-actions">
         <button className="btn btn-ghost btn-sm" onClick={onCancel}>취소</button>
-        <button className="btn btn-dark btn-sm" disabled={busy} onClick={onSubmit}>{submitLabel}</button>
+        <button className="btn btn-dark btn-sm" disabled={busy} onClick={onSubmit}>{busy ? '저장 중…' : submitLabel}</button>
       </div>
     </div>
   );
@@ -44,16 +93,29 @@ export default function MenuPanel({ menus, busyIds, onToggleSoldOut, onSave, onC
   const startEdit = (m) => {
     setAdding(false);
     setEditingId(m.id);
-    setEditForm({ name: m.name, price: String(m.price), description: m.description, emoji: m.emoji });
+    setEditForm({ ...EMPTY_FORM, name: m.name, price: String(m.price), description: m.description, preview: m.imageUrl || '' });
   };
 
   const saveEdit = async (m) => {
-    const ok = await onSave(m, { ...editForm, price: editForm.price === '' ? '' : Number(editForm.price) });
+    const patch = {
+      name: editForm.name,
+      price: editForm.price === '' ? '' : Number(editForm.price),
+      description: editForm.description,
+    };
+    if (editForm.image) patch.image = editForm.image;
+    else if (editForm.removeImage && m.imageUrl) patch.removeImage = true;
+    const ok = await onSave(m, patch);
     if (ok) setEditingId(null);
   };
 
   const submitAdd = async () => {
-    const ok = await onCreate({ ...addForm, price: addForm.price === '' ? '' : Number(addForm.price) });
+    const input = {
+      name: addForm.name,
+      price: addForm.price === '' ? '' : Number(addForm.price),
+      description: addForm.description,
+    };
+    if (addForm.image) input.image = addForm.image;
+    const ok = await onCreate(input);
     if (ok) {
       setAdding(false);
       setAddForm(EMPTY_FORM);
@@ -115,6 +177,7 @@ export default function MenuPanel({ menus, busyIds, onToggleSoldOut, onSave, onC
                   onSubmit={() => saveEdit(m)}
                   submitLabel="저장"
                   busy={busy}
+                  fallbackEmoji={m.emoji}
                 />
               </li>
             );

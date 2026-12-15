@@ -56,6 +56,17 @@ export function createRouter() {
     res.status(201).json(order);
   }));
 
+  // 메뉴 사진 (DB에 저장된 사진을 보내 줌. 주소 뒤 ?v= 가 바뀌기 전까지 브라우저가 1년 동안 저장해 둠)
+  router.get('/menus/:id/image', wrap(async (req, res) => {
+    const img = await service.getMenuImage(toId(req.params.id));
+    res.set({
+      'Content-Type': img.mime,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.send(img.data);
+  }));
+
   // 주문번호로 내 주문 상태 조회
   router.get('/orders/lookup/:code', wrap(async (req, res) => {
     res.json(await service.findOrderByCode(req.params.code, req.query.dayId));
@@ -85,13 +96,15 @@ export function createRouter() {
     res.json({ day, orders });
   }));
 
-  // 현장(구두) 주문 입력 - 기본값: 결제 받음
+  // 현장(구두) 주문 입력
+  //  paymentMethod: CASH / COUNTER_CARD / TRANSFER / ETC → 결제 완료, null → 미결제(나중에 결제)
   router.post('/admin/orders', wrap(async (req, res) => {
     const order = await service.createOrder({
       channel: 'ONSITE',
       items: req.body?.items,
       memo: req.body?.memo,
       isPaid: req.body?.isPaid !== false,
+      paymentMethod: req.body && 'paymentMethod' in req.body ? req.body.paymentMethod : undefined,
     });
     notifyOrderCreated(order);
     res.status(201).json(order);
@@ -103,13 +116,20 @@ export function createRouter() {
     res.json(order);
   }));
 
-  router.patch('/admin/orders/:id/paid', wrap(async (req, res) => {
-    const order = await service.setOrderPaid(toId(req.params.id), req.body?.isPaid);
+  // 환불 (결제 완료된 주문, 최근 7일)
+  router.post('/admin/orders/:id/refund', wrap(async (req, res) => {
+    const order = await service.refundOrder(toId(req.params.id));
     notifyOrderUpdated(order);
     res.json(order);
   }));
 
-  // 메뉴 추가 {name, price, description, emoji}
+  router.patch('/admin/orders/:id/paid', wrap(async (req, res) => {
+    const order = await service.setOrderPaid(toId(req.params.id), req.body?.isPaid, req.body?.paymentMethod);
+    notifyOrderUpdated(order);
+    res.json(order);
+  }));
+
+  // 메뉴 추가 {name, price, description, image(사진 data URL, 선택)}
   router.post('/admin/menus', wrap(async (req, res) => {
     const menus = await service.createMenu(req.body || {});
     broadcastMenus(menus);
@@ -126,7 +146,7 @@ export function createRouter() {
   // 메뉴 품절 / 이름 / 가격 / 설명 변경
   router.patch('/admin/menus/:id', wrap(async (req, res) => {
     const patch = {};
-    for (const key of ['isSoldOut', 'name', 'price', 'description', 'emoji']) {
+    for (const key of ['isSoldOut', 'name', 'price', 'description', 'emoji', 'image', 'removeImage']) {
       if (req.body && key in req.body) patch[key] = req.body[key];
     }
     const menus = await service.updateMenu(toId(req.params.id), patch);
@@ -148,6 +168,11 @@ export function createRouter() {
 
   router.get('/admin/business-days', wrap(async (req, res) => {
     res.json(await service.listDays());
+  }));
+
+  // 최근 7일 인기 메뉴 순위
+  router.get('/admin/top-menus', wrap(async (req, res) => {
+    res.json(await service.getTopMenus());
   }));
 
   // 영수증 내역: ?date=YYYY-MM-DD (최근 7일 중 하루) 또는 ?date=week (7일 전체)

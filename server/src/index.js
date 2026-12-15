@@ -36,6 +36,8 @@ try {
 
 const app = express();
 app.disable('x-powered-by');
+// 메뉴 사진은 요청이 커서(최대 약 2MB) 메뉴 관리 주소만 크게 허용, 나머지는 작게
+app.use('/api/admin/menus', express.json({ limit: '3mb' }));
 app.use(express.json({ limit: '50kb' }));
 
 app.use('/api', createRouter());
@@ -60,6 +62,9 @@ if (fs.existsSync(distDir)) {
 app.use((err, req, res, next) => {
   if (err instanceof HttpError) {
     return res.status(err.status).json({ message: err.message, ...err.extra });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ message: '사진이 너무 커요. 다른 사진을 골라 주세요.' });
   }
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ message: '요청 형식이 올바르지 않아요.' });

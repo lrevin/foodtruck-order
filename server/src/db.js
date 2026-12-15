@@ -94,11 +94,14 @@ export async function initDb() {
     if (Number(cols[0].cnt) === 0) {
       await pool.query(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
       console.log(`[DB] ${table}.${column} 칸을 추가했어요.`);
+      return true;
     }
+    return false;
   };
-  await ensureColumn('menus', 'image_url', "image_url VARCHAR(200) NOT NULL DEFAULT '' AFTER emoji");
+  const addedImageColumn = await ensureColumn('menus', 'image_url', "image_url VARCHAR(200) NOT NULL DEFAULT '' AFTER emoji");
   await ensureColumn('menus', 'is_deleted', 'is_deleted TINYINT(1) NOT NULL DEFAULT 0 AFTER is_sold_out');
   await ensureColumn('orders', 'payment_method', "payment_method VARCHAR(20) NOT NULL DEFAULT '' AFTER is_paid");
+  await ensureColumn('orders', 'refunded_at', 'refunded_at DATETIME(3) NULL AFTER payment_method');
 
   // 영수증 내역(시간순 조회)을 빠르게 하는 색인
   const [idx] = await pool.query(
@@ -110,9 +113,12 @@ export async function initDb() {
     await pool.query('CREATE INDEX idx_orders_created ON orders (created_at)');
   }
 
-  // 사진이 비어 있는 기본 메뉴에 사진 넣기
-  for (const m of DEFAULT_MENUS) {
-    await pool.query("UPDATE menus SET image_url = ? WHERE name = ? AND image_url = ''", [m.imageUrl, m.name]);
+  // 사진 칸을 방금 새로 만든 경우에만, 기본 메뉴에 기본 사진 넣기
+  //  (운영자가 '사진 빼기'를 한 메뉴에 서버를 다시 켤 때마다 사진이 되살아나지 않도록)
+  if (addedImageColumn) {
+    for (const m of DEFAULT_MENUS) {
+      await pool.query("UPDATE menus SET image_url = ? WHERE name = ? AND image_url = ''", [m.imageUrl, m.name]);
+    }
   }
 
   console.log(`[DB] 연결 완료: ${process.env.DB_HOST || '127.0.0.1'} / ${dbName}`);

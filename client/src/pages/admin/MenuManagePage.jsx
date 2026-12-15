@@ -78,7 +78,7 @@ export default function MenuManagePage({ onLogout }) {
         <div className="s-top">
           <div>
             <h1>메뉴 관리</h1>
-            <p className="s-sub">메뉴 {menus.length}개 · 새 메뉴는 사진 대신 이모지로 표시돼요</p>
+            <p className="s-sub">메뉴 {menus.length}개 · 메뉴를 추가하거나 수정할 때 사진을 올릴 수 있어요</p>
           </div>
         </div>
         <MenuPanel

@@ -111,7 +111,7 @@ export default function AdminDashboard({ token, onLogout }) {
   }, [visibleOrders]);
 
   const summary = useMemo(() => {
-    const valid = visibleOrders.filter((o) => o.status !== 'CANCELLED');
+    const valid = visibleOrders.filter((o) => o.status !== 'CANCELLED' && !o.refundedAt);
     return {
       revenue: valid.reduce((s, o) => s + o.totalAmount, 0),
       unpaid: valid.filter((o) => !o.isPaid).length,
@@ -152,10 +152,11 @@ export default function AdminDashboard({ token, onLogout }) {
     });
   };
 
-  const changePaid = (order, isPaid) => {
+  const changePaid = (order, isPaid, paymentMethod) => {
     if (!isPaid && !window.confirm(`${order.code} 의 결제 완료 표시를 취소할까요?`)) return;
     withBusy(`order-${order.id}`, async () => {
-      const updated = await api(`/admin/orders/${order.id}/paid`, { method: 'PATCH', admin: true, body: { isPaid } });
+      const body = paymentMethod ? { isPaid, paymentMethod } : { isPaid };
+      const updated = await api(`/admin/orders/${order.id}/paid`, { method: 'PATCH', admin: true, body });
       setOrders((list) => upsert(list, updated));
       return true;
     });
@@ -166,7 +167,10 @@ export default function AdminDashboard({ token, onLogout }) {
     withBusy('onsite', async () => {
       const order = await api('/admin/orders', { method: 'POST', admin: true, body: payload });
       setOrders((list) => upsert(list, order));
-      showToast(`🧾 현장 주문 ${order.code} 등록! 손님께 번호를 알려 주세요.`, 'new');
+      showToast(
+        `🧾 현장 주문 ${order.code} 등록${order.isPaid ? '' : ' (미결제)'}! 손님께 번호를 알려 주세요.`,
+        'new'
+      );
       return true;
     });
 

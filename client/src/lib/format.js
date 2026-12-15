@@ -80,8 +80,20 @@ export const PAYMENT_LABEL = {
   NAVERPAY: '네이버페이',
   ONSITE: '트럭에서 결제',
   COUNTER: '현장 결제',
+  CASH: '현금',
+  COUNTER_CARD: '카드',
+  TRANSFER: '계좌이체',
+  ETC: '기타',
 };
 export const ONLINE_PAYMENTS = ['CARD', 'KAKAOPAY', 'TOSSPAY', 'NAVERPAY'];
+
+// 트럭에서 직접 받는 결제 수단 (현장 주문 입력, 결제 확인 버튼)
+export const COUNTER_PAYMENTS = [
+  { key: 'CASH', label: '현금', icon: '💵' },
+  { key: 'COUNTER_CARD', label: '카드', icon: '💳' },
+  { key: 'TRANSFER', label: '계좌이체', icon: '🏦' },
+  { key: 'ETC', label: '기타', icon: '🧾' },
+];
 
 export const ACTIVE_STATUSES = ['RECEIVED', 'COOKING', 'READY'];
 
